@@ -15,7 +15,7 @@ const short = n => n < 0 ? '−' + short(-n) : Math.abs(n) >= 1000 ? '$' + (n / 
 const prevMonth = k => { let [y, m] = k.split('-').map(Number); m--; if (!m) { m = 12; y--; } return `${y}-${String(m).padStart(2, '0')}`; };
 const SRC = { rule: 'your rule', claude: 'Claude', final: 'Claude', manual: '', auto: '' };
 
-const S = { data: null, period: '', q: '', cat: '', acct: '', dir: '', sel: new Set(), lim: 200, kinds: {}, only: null, onlyLabel: '' };
+const S = { data: null, period: '', q: '', cat: '', acct: '', dir: '', reviewMonth: '', sel: new Set(), lim: 200, kinds: {}, only: null, onlyLabel: '' };
 
 async function load() {
   S.data = await api(B('/data'));
@@ -139,7 +139,10 @@ function renderSuspect() {
 
 function renderReview() {
   const words = searchWords();
-  review.render($('#review'), { data: S.data, search: words.length ? { q: S.q.trim(), match: t => matches(t, words), clear: () => setSearch('') } : null, catOptions: (sel, blank) => catOptions(sel, blank), fileTx, reload: load,
+  // Month bubbles in To review: a bubble picked there wins; otherwise the month picked at the top.
+  const sel = S.reviewMonth || (/^\d{4}-\d{2}$/.test(S.period) ? S.period : 'all');
+  const months = words.length ? null : { sel, pick: m => { S.reviewMonth = m; renderReview(); } };
+  review.render($('#review'), { data: S.data, months, search: words.length ? { q: S.q.trim(), match: t => matches(t, words), clear: () => setSearch('') } : null, catOptions: (sel, blank) => catOptions(sel, blank), fileTx, reload: load,
     showCategory: c => { S.cat = c; S.period = 'all'; S.lim = 500; render(); $('#txsec').scrollIntoView({ behavior: 'smooth' }); } });
 }
 
@@ -349,7 +352,7 @@ $('#bulkdel').onclick = async () => {
   toast(`Deleted ${ids.length} transaction${ids.length === 1 ? '' : 's'}.`, [undoRestore(before)]);
 };
 
-$('#period').onchange = e => { S.period = e.target.value; S.lim = 200; render(); };
+$('#period').onchange = e => { S.period = e.target.value; S.lim = 200; S.reviewMonth = ''; render(); };
 function setSearch(q, jump) {
   S.q = q; S.lim = 200;
   $('#q').value = q; $('#topq').value = q;

@@ -1,7 +1,7 @@
 // "To review": the short list of things Ledger wasn't sure about, so nobody has to
 // go through every transaction. Checks and Zelle/app payments to name, credit card
 // payments to confirm (and match to the card statement), Claude's picks, and leftovers.
-import { $, $$, esc, fmt, niceDate, api, toast, B, can, amtCell } from './lib.js';
+import { $, $$, esc, fmt, niceDate, monthName, api, toast, B, can, amtCell } from './lib.js';
 import * as contractors from './contractors.js';
 
 const REVIEW = 'Checks & payments to review', CCP = 'Credit card payments', LARGE = 'Large items to sort';
@@ -39,18 +39,39 @@ export function groups(data) {
   };
 }
 
+const size = g => g.mine.length + g.large.length + g.pay.length + g.card.length + g.claude.length + g.unc.length;
+// Everything waiting in To review, each once.
+const waiting = g => [...new Map([...g.mine, ...g.large, ...g.pay, ...g.card, ...g.claude, ...g.unc].map(t => [t.id, t])).values()];
 export const count = data => { const g = groups(data); return g.mine.length + g.large.length + g.pay.length + g.card.length + g.claude.length + g.unc.length; };
 
 // el: the panel. opts: { data, catOptions, fileTx(id, cat), reload, showCategory(cat) }
 export function render(el, opts) {
   const { search } = opts;
   // While searching, only the items to review that match.
-  const data = search ? { ...opts.data, transactions: opts.data.transactions.filter(search.match) } : opts.data;
+  const base = search ? { ...opts.data, transactions: opts.data.transactions.filter(search.match) } : opts.data;
+  // A bubble per month with something to review: click October and only October's items show.
+  const months = opts.months;
+  const perMonth = new Map();
+  for (const t of waiting(groups(base))) perMonth.set(t.date.slice(0, 7), (perMonth.get(t.date.slice(0, 7)) || 0) + 1);
+  const month = months?.sel && months.sel !== 'all' ? months.sel : 'all';
+  const data = month === 'all' ? base : { ...base, transactions: base.transactions.filter(t => t.date.startsWith(month)) };
   const g = groups(data);
-  const total = g.mine.length + g.large.length + g.pay.length + g.card.length + g.claude.length + g.unc.length;
-  const all = search ? count(opts.data) : total;
+  const total = size(g);
+  const all = search ? count(opts.data) : size(groups(base));
   el.hidden = !all;
   if (!all) return;
+  const keys = [...perMonth.keys()].sort().reverse();
+  if (month !== 'all' && !perMonth.has(month)) keys.unshift(month); // a month just finished keeps its bubble, ticked
+  const bubbles = months && (keys.length > 1 || month !== 'all') ? `<div class="rvmonths" role="group" aria-label="Month to review">
+      <button type="button" class="mchip${month === 'all' ? ' on' : ''}" data-rvmonth="all">All months <span class="n">${size(groups(base))}</span></button>
+      ${keys.map(m => `<button type="button" class="mchip${m === month ? ' on' : ''}${perMonth.has(m) ? '' : ' done'}" data-rvmonth="${m}">${esc(monthName(m, true))} <span class="n">${perMonth.get(m) || '✓'}</span></button>`).join('')}
+    </div>` : '';
+  const wireMonths = () => $$('[data-rvmonth]', el).forEach(b => b.onclick = () => months.pick(b.dataset.rvmonth));
+  if (!total && !search) {
+    el.innerHTML = `<div class="ph"><h2>To review</h2><span class="hint">${esc(monthName(month))} is done. Pick another month.</span></div>${bubbles}`;
+    wireMonths();
+    return;
+  }
   if (!total) {
     el.innerHTML = `<div class="ph"><h2>To review</h2><span class="hint">Nothing to review matches “${esc(search.q)}”. ${all} item${all === 1 ? '' : 's'} left in all. <a href="#" id="rvclear">Show them</a></span></div>`;
     $('#rvclear', el).onclick = e => { e.preventDefault(); search.clear(); };
@@ -129,7 +150,8 @@ export function render(el, opts) {
     </div>` : '';
 
   el.innerHTML = `
-    <div class="ph"><h2>To review</h2><span class="hint">${search ? `<b>${total} of ${all}</b> match “${esc(search.q)}”. <a href="#" id="rvclear">Show all ${all}</a>` : `${total} item${total === 1 ? '' : 's'} Ledger wasn't sure about. Everything else is already filed.`}</span></div>
+    <div class="ph"><h2>To review</h2><span class="hint">${search ? `<b>${total} of ${all}</b> match “${esc(search.q)}”. <a href="#" id="rvclear">Show all ${all}</a>` : `${total} item${total === 1 ? '' : 's'} Ledger wasn't sure about${month === 'all' ? '' : ` in ${esc(monthName(month))}`}. Everything else is already filed.`}</span></div>
+    ${bubbles}
     <datalist id="rvpayees">${payees.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
     ${section('mine', 'Suggested from your choices', 'You filed something like these before, so Ledger filled in the same category. Nothing is saved until you click Save. Change the category first if it doesn&#39;t fit.', mineRows, g.mine,
       edit && g.mine.length > 1 ? `<button class="btn sm" data-allmine>Save all ${g.mine.length} as suggested</button>` : '')}
@@ -141,9 +163,10 @@ export function render(el, opts) {
       edit ? '<button class="btn sm ghost" data-confirm="card">Looks right</button>' : '')}
     ${section('claude', 'Sorted by Claude', 'Claude filed these. Change any that are wrong; Ledger learns from it.', pickRows(g.claude), g.claude,
       edit ? '<button class="btn sm ghost" data-confirm="claude">Looks right</button>' : '')}
-    ${section('unc', 'Need a category', 'Pick one, and who it went to if you know. Ledger files everything else from the same place the same way, now and on future uploads.', pickRows(g.unc, true), g.unc)}`;
+    ${section('unc', 'Need a category', 'Pick one, and who it went to if you know. Ledger then fills in the same category on the others from that place, now and on future uploads, for you to save.', pickRows(g.unc, true), g.unc)}`;
 
   $('#rvclear', el)?.addEventListener('click', e => { e.preventDefault(); search.clear(); });
+  if (months) wireMonths();
   $('[data-crew]', el)?.addEventListener('click', () => contractors.open(data, opts.reload));
   // Picking one of your contractors fills in their kind of work.
   $$('.rvpayee', el).forEach(i => i.addEventListener('input', () => {
