@@ -155,3 +155,9 @@ test('cashier\'s checks, money orders, check orders and returned checks', () => 
     '08/04 RETURNED ITEM FEE 12.00', '08/05 MOBILE CHECK DEPOSIT 2,500.00']);
   assert.deepEqual(rows.map(r => r.amount), [-300, -750, -750, -12, 2500]);
 });
+
+test('DoorDash bank-wording card lines are Supplies', () => {
+  const names = BUSINESS_CATEGORIES.map(([n]) => n);
+  assert.equal(categorizeFor('DBCRD PMT AP, AUT 103025 VISA DDA PUR AP', -32.4, names, 'Checking'), 'Supplies');
+  assert.equal(categorizeFor('DBCRD PUR AP, AUT 120525 VISA DDA PUR AP', -18.9, names, 'Checking'), 'Supplies');
+});
