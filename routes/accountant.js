@@ -172,7 +172,7 @@ export function accountantRoutes(pool, reports, ledger) {
       await pool.query(`INSERT INTO vendors (book_id, key, status, name, category, listed) VALUES ($1, $2, 'track', $3, $4, true)
         ON CONFLICT (book_id, key) DO UPDATE SET status = CASE WHEN vendors.status = 'exempt' THEN 'exempt' ELSE 'track' END, name = $3, category = $4, listed = true, updated_at = now()`,
       [bookId, key, name, category]);
-      if (category) await ledger.learnPayee(bookId, name, category);
+      if (category) await ledger.learnPayee(bookId, name, category, 'you'); // set up on purpose: files by itself
     }
     res.json({ contractors: await contractors(bookId), skipped });
   });

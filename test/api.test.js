@@ -498,16 +498,25 @@ test('smart sorting: checks and card payments go to review buckets, and it learn
   assert.ok(!pnl.expenses.some(c => c.name === 'Credit card payments'));
   assert.equal(pnl.totals.expenses.total, 1800 + 1800 + 250 + 99 + 45 + 40);
 
-  // Filing one Zorblax line files the other and future ones
+  // Filing one Zorblax line files only that one; the other and future ones get it suggested
   const z = tx.find(t => t.description === 'ZORBLAX WIDGETS 0042');
+  const before77 = cat('ZORBLAX WIDGETS 0077');
   const p = (await a(`${B}/transactions/${z.id}`, { method: 'PATCH', json: { category: 'Supplies' } })).data;
   assert.equal(p.learned[0].pattern, 'zorblax widgets');
-  assert.equal(p.changed, 1);
+  assert.equal(p.changed, 0, 'nothing else moves');
+  assert.equal(p.suggested, 1);
   tx = (await a(`${B}/data`)).data.transactions;
-  assert.equal(cat('ZORBLAX WIDGETS 0077'), 'Supplies');
+  assert.equal(cat('ZORBLAX WIDGETS 0042'), 'Supplies');
+  assert.equal(cat('ZORBLAX WIDGETS 0077'), before77, 'the other one waits for a click');
+  assert.equal(tx.find(t => t.description === 'ZORBLAX WIDGETS 0077').guess, 'Supplies', 'with Supplies filled in');
   await upload('business checking.csv', 'Date,Description,Amount\n2026-05-01,ZORBLAX WIDGETS 0102,-60\n');
   tx = (await a(`${B}/data`)).data.transactions;
-  assert.equal(cat('ZORBLAX WIDGETS 0102'), 'Supplies', 'next month sorts itself');
+  assert.equal(tx.find(t => t.description === 'ZORBLAX WIDGETS 0102').guess, 'Supplies', 'next month comes pre-filled');
+  // Saving the suggestion files it
+  const z77 = tx.find(t => t.description === 'ZORBLAX WIDGETS 0077');
+  await a(`${B}/transactions/bulk`, { json: { ids: [z77.id], category: 'Supplies' } });
+  tx = (await a(`${B}/data`)).data.transactions;
+  assert.equal(cat('ZORBLAX WIDGETS 0077'), 'Supplies');
 
   // "Just this one" files without learning; checks never become rules
   const plumb = tx.find(t => t.description === 'BLUE SKY PLUMBING');
@@ -557,9 +566,10 @@ test('checks, Zelle and Cash App payments are expenses and land on the 1099 list
   const j = tx.find(t => t.description.startsWith('ZELLE TO JOHN SMITH 8812'));
   const p = (await a(`${B}/transactions/${j.id}`, { method: 'PATCH', json: { category: 'Contract labor' } })).data;
   assert.equal(p.learned[0].pattern, 'john smith');
-  assert.equal(p.changed, 1);
+  assert.equal(p.changed, 0);
+  assert.equal(p.suggested, 1, 'his other payment has it filled in, waiting for a click');
   r = (await a(`${B}/reports/1099?year=2026`)).data;
-  assert.deepEqual(r.vendors.find(v => v.key === 'john smith').categories, ['Contract labor']);
+  assert.ok(r.vendors.find(v => v.key === 'john smith').categories.includes('Contract labor'), 'his other payment waits for a click');
 });
 
 test('money out over $5,000 waits in Large items to sort, with a guess', { skip }, async () => {
@@ -592,12 +602,13 @@ test('money out over $5,000 waits in Large items to sort, with a guess', { skip 
   const ready = (await a(`${B}/reports/year-end?year=2026`)).data;
   assert.match(ready.items.find(i => i.key === 'uncategorized').title, /3 transactions still need sorting/);
 
-  // Sorting the machinery as Repairs teaches Ledger; the next big one from them files itself
+  // Sorting the machinery as Repairs teaches Ledger; the next big one from them comes with Repairs filled in
   const m = get('ACME MACHINERY');
   await a(`${B}/transactions/${m.id}`, { method: 'PATCH', json: { category: 'Repairs & maintenance' } });
   await upload('Date,Description,Amount\n2026-07-03,ACME MACHINERY,-12000\n');
   tx = (await a(`${B}/data`)).data.transactions;
-  assert.equal(tx.find(t => t.date === '2026-07-03').category, 'Repairs & maintenance');
+  const next = tx.find(t => t.date === '2026-07-03');
+  assert.deepEqual([next.category, next.guess], ['Large items to sort', 'Repairs & maintenance']);
 });
 
 test('a whole year: write-off hints, the write-off report and one Excel sheet per month', { skip }, async () => {
@@ -988,11 +999,12 @@ test('Undo and History: any change can be put back, and redone', { skip }, async
   let d = (await c(`${B}/data`)).data;
   const hd = d.transactions.find(t => t.description === 'HOME DEPOT 1234');
   const before = Object.fromEntries(d.transactions.map(t => [t.id, t.category]));
-  // A category change that teaches a rule and moves the other Home Depot line too.
+  // A category change that teaches a rule; the other Home Depot line gets it suggested.
   const ch = await c(`${B}/transactions/${hd.id}`, { method: 'PATCH', json: { category: 'Repairs & maintenance' } });
   assert.equal(ch.data._change.label, 'Filed as Repairs & maintenance');
   d = (await c(`${B}/data`)).data;
-  assert.ok(d.transactions.filter(t => /HOME DEPOT/.test(t.description)).every(t => t.category === 'Repairs & maintenance'));
+  assert.equal(d.transactions.find(t => t.id === hd.id).category, 'Repairs & maintenance');
+  assert.equal(d.transactions.find(t => t.description === 'HOME DEPOT 5678').guess, 'Repairs & maintenance');
   assert.ok(d.rules.length >= 1);
   // Then deleting a transaction.
   const dep = d.transactions.find(t => t.description === 'CUSTOMER DEPOSIT');
@@ -1004,7 +1016,7 @@ test('Undo and History: any change can be put back, and redone', { skip }, async
   assert.equal(u1.status, 200, JSON.stringify(u1.data));
   d = (await c(`${B}/data`)).data;
   assert.ok(d.transactions.some(t => t.id === dep.id), 'the deposit is back');
-  // Undo the category change: both lines and the rule go back.
+  // Undo the category change: the line, the suggestion and the rule go back.
   const u2 = await c(`${B}/history/${h[1].id}/undo`, { method: 'POST' });
   assert.equal(u2.status, 200);
   d = (await c(`${B}/data`)).data;
@@ -1054,44 +1066,25 @@ test('Charitable donations: their own bucket, not a Schedule C expense, listed f
   assert.match(readme, /Total: \$975\.00/);
 });
 
-test('Naming a Zelle payee names the other payments to that number, now and on later statements', { skip }, async () => {
+test('Naming one Zelle payee changes only that payment; the others wait to be saved', { skip }, async () => {
   const a = S.a;
   await a('/api/books', { json: { name: 'Phone Pay Co' } });
   const B = `/api/b/${(await a('/api/me')).data.books.find(b => b.name === 'Phone Pay Co').id}`;
-  const upload = async (name, lines) => {
-    const form = new FormData();
-    form.append('files', new Blob([['Date,Description,Amount', ...lines].join('\n')]), name);
-    const files = (await a(`${B}/preview`, { form })).data.files;
-    return a(`${B}/import`, { json: { files } });
-  };
-  await upload('checking.csv', ['2026-09-10,ZELLE TO 8325551234 CONF# AB12,-400', '2026-10-10,ZELLE TO 832-555-1234 CONF# CD34,-400',
-    '2026-11-10,ZELLE TO 7135550000 CONF# EF56,-400', '2026-09-12,ZELLE FROM 8325551234 CONF# GH78,90']);
+  const form = new FormData();
+  form.append('files', new Blob([['Date,Description,Amount', '2026-09-10,ZELLE TO 8325551234 CONF# AB12,-400', '2026-10-10,ZELLE TO 832-555-1234 CONF# CD34,-400',
+    '2026-09-12,ZELLE FROM 8325551234 CONF# GH78,90'].join('\n')]), 'checking.csv');
+  await a(`${B}/import`, { json: { files: (await a(`${B}/preview`, { form })).data.files } });
   let tx = (await a(`${B}/data`)).data.transactions;
-  const first = tx.find(t => t.description.includes('AB12'));
-  assert.equal(first.who, 'zelle 8325551234');
-  const r = (await a(`${B}/transactions/${first.id}`, { method: 'PATCH', json: { payee: 'Maria Garcia', category: 'Contract labor', learn: false } })).data;
-  assert.equal(r.alsoNamed, 1, 'the other payment to the same number');
-  tx = (await a(`${B}/data`)).data.transactions;
   const by = s => tx.find(t => t.description.includes(s));
-  assert.deepEqual([by('CD34').payee, by('CD34').category], ['Maria Garcia', 'Contract labor']);
-  assert.equal(by('EF56').payee, '', 'a different number is left alone');
-  assert.equal(by('EF56').category, 'Checks & payments to review');
-  assert.notEqual(by('GH78').payee, 'Maria Garcia', 'money coming in is left alone');
-
-  // Re-sorting the books (as happens when a rule is learned) keeps her payments where they are.
-  const chk = (await a(`${B}/checks`, { json: { check_no: '501', date: '2026-11-01', payee: 'Some Landlord', amount: 900, category: 'Rent or lease' } }));
-  assert.equal(chk.status, 200);
+  // The same person is recognised (for the pre-filled Pay to box) however the number is written.
+  assert.equal(by('AB12').who, 'zelle 8325551234');
+  assert.equal(by('CD34').who, 'zelle 8325551234');
+  assert.equal(by('GH78').who, undefined, 'money coming in is not a payment to someone');
+  const r = await a(`${B}/transactions/${by('AB12').id}`, { method: 'PATCH', json: { payee: 'Maria Garcia', category: 'Contract labor', learn: false } });
+  assert.equal(r.status, 200);
   tx = (await a(`${B}/data`)).data.transactions;
-  assert.equal(by('CD34').category, 'Contract labor', 'still filed after a re-sort');
-
-  // Next month's statement files her payment by itself.
-  await upload('checking dec.csv', ['2026-12-10,ZELLE TO 8325551234 CONF# ZZ99,-400']);
-  tx = (await a(`${B}/data`)).data.transactions;
-  assert.deepEqual([by('ZZ99').payee, by('ZZ99').category], ['Maria Garcia', 'Contract labor']);
-
-  // And it can be undone like anything else.
-  const hist = (await a(`${B}/history`)).data;
-  assert.ok(Array.isArray(hist.changes || hist), 'history lists the change');
+  assert.deepEqual([by('AB12').payee, by('AB12').category], ['Maria Garcia', 'Contract labor']);
+  assert.deepEqual([by('CD34').payee, by('CD34').category], ['', 'Checks & payments to review'], 'nothing else is saved without a click');
 });
 
 test('A debit-card line with only bank wording is DoorDash, filed as Supplies', { skip }, async () => {

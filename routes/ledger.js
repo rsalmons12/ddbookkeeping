@@ -29,29 +29,45 @@ export function ledgerRoutes(pool, loadBook) {
   const categories = bookId => all('SELECT name, kind, tax_line, budget FROM categories WHERE book_id = $1 ORDER BY sort, name', [bookId]);
   const categoryNames = async bookId => (await categories(bookId)).map(c => c.name);
   const rulesFor = bookId => all('SELECT id, pattern, category, origin, created_at FROM rules WHERE book_id = $1 ORDER BY created_at DESC, id DESC', [bookId]);
-  const orderedRules = async bookId => (await rulesFor(bookId)).sort((a, b) => (a.origin === b.origin ? b.pattern.length - a.pattern.length : a.origin === 'you' ? -1 : 1));
+  // Rules you set up first, then ones learned from your clicks, then Claude's; longest match first within each.
+  const RANK = { you: 0, learned: 1, claude: 2 };
+  const orderedRules = async bookId => (await rulesFor(bookId)).sort((a, b) => (a.origin === b.origin ? b.pattern.length - a.pattern.length : RANK[a.origin] - RANK[b.origin]));
 
   // Your rules first; then anything over $5,000 going out waits for a look (with Ledger's
   // guess kept); then Claude's rules and the built-in keywords.
   // Card payments, transfers, checks and Zelle keep their own buckets.
   const OWN_BUCKET = ['Transfers', 'Credit card payments', 'Checks & payments to review', 'Owner draw', 'Loans to others', 'Loans received', 'Charitable donations'];
-  function fileIt(desc, amount, rules, names, account) {
+  // Rules the owner set up on purpose (origin 'you') file by themselves. A rule learned from
+  // one click (origin 'learned') only suggests: the line stays where Ledger would put it on its
+  // own, with the owner's category pre-filled in To review, and nothing moves until they click.
+  // apply: the owner is saving this very transaction (naming a check, adding cash), so a learned
+  // rule is used outright.
+  function fileIt(desc, amount, rules, names, account, { apply = false } = {}) {
     const n = normalize(desc);
-    const rule = rules.find(x => n.includes(x.pattern) && names.includes(x.category));
-    if (rule?.origin === 'you') return { category: rule.category, source: 'rule', guess: null };
+    const set = rules.find(x => x.origin === 'you' && n.includes(x.pattern) && names.includes(x.category));
+    if (set) return { category: set.category, source: 'rule', guess: null };
+    const mine = rules.find(x => x.origin === 'learned' && n.includes(x.pattern) && names.includes(x.category));
+    if (mine && apply) return { category: mine.category, source: 'rule', guess: null };
+    const rule = rules.find(x => x.origin === 'claude' && n.includes(x.pattern) && names.includes(x.category));
     const f = rule ? { category: rule.category, source: 'claude' } : { category: categorizeFor(desc, amount, names, account), source: 'auto' };
-    if (Number(amount) < -LARGE && names.includes(LARGE_CAT) && !OWN_BUCKET.includes(f.category)) return { category: LARGE_CAT, source: 'auto', guess: f.category };
+    const big = Number(amount) < -LARGE && names.includes(LARGE_CAT);
+    if (mine) {
+      if (f.category === mine.category && !big) return { category: mine.category, source: 'rule', guess: null }; // Ledger agrees anyway
+      return { category: big ? LARGE_CAT : f.category, source: 'auto', guess: mine.category };
+    }
+    if (big && !OWN_BUCKET.includes(f.category)) return { category: LARGE_CAT, source: 'auto', guess: f.category };
     return { ...f, guess: null };
   }
 
   // When someone files a transaction by hand, remember that merchant and file the others like it.
   // Returns the rules made, and how many other transactions moved.
   // Remember a payee typed by hand (a check's "pay to"), so their next Zelle or bank payment files itself.
-  async function learnPayee(bookId, payee, category) {
+  async function learnPayee(bookId, payee, category, origin = 'learned') {
     const key = merchantKey(payee);
     if (['Uncategorized', 'Checks & payments to review', LARGE_CAT].includes(category) || key.length < 3 || /\d/.test(key)) return;
-    await pool.query(`INSERT INTO rules (book_id, pattern, category, origin) VALUES ($1, $2, $3, 'you')
-      ON CONFLICT (book_id, pattern) DO UPDATE SET category = excluded.category, origin = 'you'`, [bookId, key, category]);
+    await pool.query(`INSERT INTO rules (book_id, pattern, category, origin) VALUES ($1, $2, $3, $4)
+      ON CONFLICT (book_id, pattern) DO UPDATE SET category = excluded.category,
+        origin = CASE WHEN rules.origin = 'you' OR excluded.origin = 'you' THEN 'you' ELSE excluded.origin END`, [bookId, key, category, origin]);
     await refile(bookId);
   }
   r.learnPayee = learnPayee;
@@ -68,8 +84,8 @@ export function ledgerRoutes(pool, loadBook) {
     let category = t.category, source = t.source;
     if (!['manual', 'final'].includes(t.source)) {
       const [rules, names] = await Promise.all([orderedRules(bookId), categoryNames(bookId)]);
-      let f = fileIt(payee, t.amount, rules, names, t.account);
-      if (f.category === 'Uncategorized' && memo) f = fileIt(`${payee} ${memo}`, t.amount, rules, names, t.account);
+      let f = fileIt(payee, t.amount, rules, names, t.account, { apply: true });
+      if (f.category === 'Uncategorized' && memo) f = fileIt(`${payee} ${memo}`, t.amount, rules, names, t.account, { apply: true });
       if (f.category !== 'Uncategorized') ({ category, source } = f);
     }
     await pool.query('UPDATE transactions SET payee = $3, check_no = $4, category = $5, source = $6, cleared_on = COALESCE(cleared_on, date) WHERE book_id = $1 AND id = $2', [bookId, t.id, payee, no, category, source]);
@@ -83,25 +99,28 @@ export function ledgerRoutes(pool, loadBook) {
     const keys = [...new Set(rows.filter(t => !checkNumber(t.description)).map(t => merchantKey(t.description)))]
       .filter(k => k.length >= 3 && !/\d/.test(k)).slice(0, 200);
     if (!keys.length) return { learned: [], changed: 0 };
-    const { rows: made } = await pool.query(`INSERT INTO rules (book_id, pattern, category, origin) SELECT $1, p, $3, 'you' FROM unnest($2::text[]) AS p
-      ON CONFLICT (book_id, pattern) DO UPDATE SET category = excluded.category, origin = 'you' RETURNING id, pattern`, [bookId, keys, category]);
-    return { learned: made, changed: await refile(bookId) };
+    const { rows: made } = await pool.query(`INSERT INTO rules (book_id, pattern, category, origin) SELECT $1, p, $3, 'learned' FROM unnest($2::text[]) AS p
+      ON CONFLICT (book_id, pattern) DO UPDATE SET category = excluded.category,
+        origin = CASE WHEN rules.origin = 'you' THEN 'you' ELSE 'learned' END RETURNING id, pattern`, [bookId, keys, category]);
+    const changed = await refile(bookId);
+    // The others from the same place now have the owner's category pre-filled, waiting for a click.
+    const { rows: [{ n }] } = await pool.query(`SELECT COUNT(*)::int n FROM transactions WHERE book_id = $1 AND guess = $2 AND category <> guess
+      AND source NOT IN ('manual', 'final') AND NOT voided`, [bookId, category]);
+    return { learned: made, changed, suggested: n };
   }
 
   // Re-file everything nobody set by hand. Returns how many changed.
   async function refile(bookId, db = pool) {
-    const [rules, names, linkRows] = await Promise.all([orderedRules(bookId), categoryNames(bookId),
-      db.query('SELECT key, category FROM payee_links WHERE book_id = $1', [bookId]).then(x => x.rows)]);
-    const links = new Map(linkRows.filter(l => names.includes(l.category)).map(l => [l.key, l.category]));
+    const [rules, names] = await Promise.all([orderedRules(bookId), categoryNames(bookId)]);
     // A closed year stays as it was handed to the accountant.
     const { rows } = await db.query(`SELECT id, account, description, amount, category, source, guess FROM transactions t WHERE book_id = $1 AND source NOT IN ('manual', 'final') AND check_no IS NULL
       AND date > COALESCE((SELECT closed_through FROM books WHERE id = $1), '0001-01-01')`, [bookId]);
     const ids = [], cats = [], srcs = [], guesses = [];
     let moved = 0;
     for (const t of rows) {
-      // A Zelle / app payment to someone the owner named keeps that person's category.
-      const linked = Number(t.amount) < 0 && links.get(paymentKey(t.description));
-      const f = linked ? { category: linked, source: 'rule', guess: null } : fileIt(t.description, t.amount, rules, names, t.account);
+      const f = fileIt(t.description, t.amount, rules, names, t.account);
+      // Already filed by one of the owner's rules before rules became suggestions: leave it.
+      if (t.source === 'rule' && f.guess === t.category) continue;
       if (f.category !== t.category || f.source !== t.source || f.guess !== t.guess) {
         ids.push(t.id); cats.push(f.category); srcs.push(f.source); guesses.push(f.guess);
         if (f.category !== t.category) moved++;
@@ -208,9 +227,6 @@ export function ledgerRoutes(pool, loadBook) {
   }
 
   async function insertRows(c, bookId, importId, account, rows, rules, names) {
-    // Zelle / app payees the owner has named before ("ZELLE TO 8325551234" is Maria Garcia).
-    const { rows: linkRows } = await c.query('SELECT key, payee, category FROM payee_links WHERE book_id = $1', [bookId]);
-    const links = new Map(linkRows.map(l => [l.key, l]));
     const seen = new Map(), cols = { id: [], date: [], description: [], amount: [], category: [], source: [], guess: [], payee: [], check_no: [] };
     // Checks keyed in the register that the bank hasn't shown yet.
     const { rows: open } = await c.query(
@@ -243,11 +259,9 @@ export function ledgerRoutes(pool, loadBook) {
       if (n <= (already.get(`${date}|${amount.toFixed(2)}|${normalize(description)}`) || 0)) { dupes++; continue; }
       const given = x.category && resolveCategory(x.category, names);
       // A check whose picture showed who it was made out to.
-      let payee = no && amount < 0 && String(x.payee || '').trim() ? String(x.payee).trim().slice(0, 120) : null;
+      const payee = no && amount < 0 && String(x.payee || '').trim() ? String(x.payee).trim().slice(0, 120) : null;
       let f = given ? { category: given, source: 'manual' } : null;
-      const link = !payee && amount < 0 && links.get(paymentKey(description));
-      if (link && names.includes(link.category)) { payee = link.payee; f ||= { category: link.category, source: 'rule' }; }
-      if (!f && payee) { f = fileIt(payee, amount, rules, names, account); if (f.category === 'Uncategorized') f = null; }
+      if (!f && payee) { f = fileIt(payee, amount, rules, names, account); if (f.category === 'Uncategorized' && !f.guess) f = null; }
       f ||= fileIt(description, amount, rules, names, account);
       cols.id.push(crypto.createHash('sha1').update(`${base}#${n}`).digest('hex').slice(0, 20));
       cols.date.push(date); cols.description.push(description); cols.amount.push(amount);
@@ -301,7 +315,7 @@ export function ledgerRoutes(pool, loadBook) {
     if (!String(description || '').trim()) return res.status(400).json({ error: 'Add a description.' });
     const [rules, names] = await Promise.all([orderedRules(bookId), categoryNames(bookId)]);
     const id = 'm' + crypto.randomBytes(9).toString('hex');
-    const f = category && names.includes(category) ? { category, source: 'manual' } : fileIt(description, amount, rules, names);
+    const f = category && names.includes(category) ? { category, source: 'manual' } : fileIt(description, amount, rules, names, undefined, { apply: true });
     await pool.query(`INSERT INTO transactions (book_id, id, account, date, description, amount, category, source, note)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [bookId, id, String(account || 'Cash').slice(0, 80), date, String(description).slice(0, 300), Math.round(amount * 100) / 100, f.category, f.source, String(note || '').slice(0, 500)]);
@@ -311,26 +325,12 @@ export function ledgerRoutes(pool, loadBook) {
   r.patch(`${B}/transactions/:id`, async (req, res) => {
     const bookId = req.book.id;
     const { category, note } = req.body || {};
-    let taught = { learned: [], changed: 0 }, alsoNamed = 0;
+    let taught = { learned: [], changed: 0 };
     // Who a Zelle, Cash App or other payment went to (for the 1099 list).
     if (req.body?.payee !== undefined) {
       const payee = String(req.body.payee || '').trim().slice(0, 120);
       await pool.query('UPDATE transactions SET payee = $3 WHERE book_id = $1 AND id = $2', [bookId, req.params.id, payee]);
       if (payee && category) await learnPayee(bookId, payee, category);
-      // A Zelle / app payment: remember who that number or handle is, and name the other
-      // payments to them that are still waiting. Later statements get it too.
-      const [t] = payee && category ? await all('SELECT description, amount::float AS amount FROM transactions WHERE book_id = $1 AND id = $2', [bookId, req.params.id]) : [];
-      const key = t && t.amount < 0 && paymentKey(t.description);
-      if (key && (await categoryNames(bookId)).includes(category)) {
-        await pool.query(`INSERT INTO payee_links (book_id, key, payee, category) VALUES ($1, $2, $3, $4)
-          ON CONFLICT (book_id, key) DO UPDATE SET payee = excluded.payee, category = excluded.category, updated_at = now()`, [bookId, key, payee, category]);
-        const { rows: waiting } = await pool.query(`SELECT id, description FROM transactions WHERE book_id = $1 AND id != $2 AND amount < 0 AND NOT voided
-            AND source NOT IN ('manual', 'final') AND COALESCE(payee, '') = '' AND category IN ('Checks & payments to review', 'Uncategorized', $3)`,
-          [bookId, req.params.id, LARGE_CAT]);
-        const same = waiting.filter(w => paymentKey(w.description) === key).map(w => w.id);
-        if (same.length) await pool.query("UPDATE transactions SET payee = $3, category = $4, source = 'rule' WHERE book_id = $1 AND id = ANY($2::text[])", [bookId, same, payee, category]);
-        alsoNamed = same.length;
-      }
     }
     if (category !== undefined) {
       if (!(await categoryNames(bookId)).includes(category)) return res.status(400).json({ error: 'Unknown category' });
@@ -338,7 +338,7 @@ export function ledgerRoutes(pool, loadBook) {
       if (req.body.learn !== false) taught = await learn(bookId, [req.params.id], category);
     }
     if (note !== undefined) await pool.query('UPDATE transactions SET note = $1 WHERE book_id = $2 AND id = $3', [String(note).slice(0, 500), bookId, req.params.id]);
-    res.json({ ok: true, ...taught, alsoNamed });
+    res.json({ ok: true, ...taught });
   });
 
   r.post(`${B}/transactions/bulk`, async (req, res) => {
@@ -534,7 +534,7 @@ export function ledgerRoutes(pool, loadBook) {
   // What Ledger would file this as (used while typing a check's payee).
   r.get(`${B}/suggest-category`, async (req, res) => {
     const [rules, names] = await Promise.all([orderedRules(req.book.id), categoryNames(req.book.id)]);
-    res.json(fileIt(String(req.query.description || ''), Number(req.query.amount) || -1, rules, names));
+    res.json(fileIt(String(req.query.description || ''), Number(req.query.amount) || -1, rules, names, undefined, { apply: true }));
   });
 
   r.get(`${B}/suggest-rule`, (req, res) => res.json({ pattern: merchantKey(String(req.query.description || '')) }));

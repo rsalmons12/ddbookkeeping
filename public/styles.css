@@ -92,6 +92,11 @@ table.tx{width:100%;border-collapse:collapse;font-size:15px}
 .tx tr:hover td{background:var(--panel)}
 .tx .num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .tx td.amt{font-weight:600}.tx td.amt.pos{color:var(--good)}
+.undowin{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 12px;margin:0 0 12px;background:var(--panel);border-radius:8px}
+.undowin>b{margin-right:4px}
+.undowin #winask{flex-basis:100%;margin-top:6px}
+.undowin #winask ul{margin:4px 0 10px;padding-left:18px}
+.undowin #winask .sub{color:var(--mute);font-size:13px}
 .amt .dir{display:block;width:max-content;margin:0 0 2px auto;padding:1px 7px;border-radius:9px;font-size:11px;font-weight:700;letter-spacing:.02em;text-transform:uppercase}
 .amt .dir.in{background:light-dark(#dcf3e4,#123222);color:var(--good)}
 .amt .dir.out{background:var(--panel);color:var(--mute);border:1px solid var(--line)}
@@ -368,6 +373,7 @@ table.rawtable{font-size:13px;border-collapse:collapse}
 .rvtable .meta .warn{color:var(--warn);font-weight:600}
 .rvtable select,.rvtable input{width:100%;font-size:14px;padding:6px 8px;min-height:36px}
 .rvcheck{display:grid;grid-template-columns:1.2fr 1fr auto;gap:6px}
+.rvcheck:not(:has(.rvpayee)){grid-template-columns:1fr auto}
 .btn.sm{padding:6px 12px;font-size:14px;min-height:34px}
 @media (max-width:700px){.rvtable td:last-child{width:auto}.rvtable tr{display:grid;grid-template-columns:auto 1fr auto}.rvtable td:last-child{grid-column:1/-1;border-top:0}.rvcheck{grid-template-columns:1fr 1fr auto}}
 

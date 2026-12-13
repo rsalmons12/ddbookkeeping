@@ -25,18 +25,21 @@ export function groups(data) {
   const tx = data.transactions;
   const cards = tx.filter(t => t.category === CCP);
   const match = matchCardPayments(cards);
+  // Ledger's suggestion from your earlier choices, waiting for your click (large items and payments show theirs in place).
+  const suggested = t => t.guess && t.guess !== t.category && !['manual', 'final'].includes(t.source) && ![LARGE, REVIEW].includes(t.category);
   return {
+    mine: tx.filter(suggested),
     large: tx.filter(t => t.category === LARGE),
     pay: tx.filter(t => t.category === REVIEW),
     // A payment that shows on both the bank and the card statement is clearly right; only the rest need a look.
     card: cards.filter(t => t.source !== 'manual' && !match.has(t.id)),
-    claude: tx.filter(t => t.source === 'claude' && t.category !== 'Uncategorized'),
-    unc: tx.filter(t => t.category === 'Uncategorized'),
+    claude: tx.filter(t => t.source === 'claude' && t.category !== 'Uncategorized' && !suggested(t)),
+    unc: tx.filter(t => t.category === 'Uncategorized' && !suggested(t)),
     match,
   };
 }
 
-export const count = data => { const g = groups(data); return g.large.length + g.pay.length + g.card.length + g.claude.length + g.unc.length; };
+export const count = data => { const g = groups(data); return g.mine.length + g.large.length + g.pay.length + g.card.length + g.claude.length + g.unc.length; };
 
 // el: the panel. opts: { data, catOptions, fileTx(id, cat), reload, showCategory(cat) }
 export function render(el, opts) {
@@ -44,7 +47,7 @@ export function render(el, opts) {
   // While searching, only the items to review that match.
   const data = search ? { ...opts.data, transactions: opts.data.transactions.filter(search.match) } : opts.data;
   const g = groups(data);
-  const total = g.large.length + g.pay.length + g.card.length + g.claude.length + g.unc.length;
+  const total = g.mine.length + g.large.length + g.pay.length + g.card.length + g.claude.length + g.unc.length;
   const all = search ? count(opts.data) : total;
   el.hidden = !all;
   if (!all) return;
@@ -83,9 +86,9 @@ export function render(el, opts) {
       ${amtCell(t.amount)}
       <td>${!edit ? '' : no
         ? `<div class="rvcheck"><input class="rvpayee" list="rvpayees" placeholder="Pay to" aria-label="Pay to" value="${esc(s?.payee || '')}">
-            <select class="rvcat" aria-label="Category">${opts.catOptions(guessCat(s), 'Let Ledger pick')}</select>
+            <select class="rvcat" aria-label="Category">${opts.catOptions(guessCat(s) || t.guess || '', 'Let Ledger pick')}</select>
             <button class="btn sm" data-act="name">Save</button></div>`
-        : t.amount > 0 ? sel(t, 'Pick a category') : payBox(t, guessCat(s), 'Pick a category', 'Pay to (optional)', s?.payee || t.payee)}</td></tr>`;
+        : t.amount > 0 ? sel(t, 'Pick a category') : payBox(t, guessCat(s) || t.guess || '', 'Pick a category', 'Pay to (optional)', s?.payee || t.payee)}</td></tr>`;
   }).join('');
 
   const suggested = g.pay.slice(0, SHOW).filter(t => t.amount < 0 && guess(t)).length;
@@ -102,6 +105,13 @@ export function render(el, opts) {
   const pickRows = (list, withPayee) => list.slice(0, SHOW).map(t => `<tr data-id="${esc(t.id)}"><td class="dt">${niceDate(t.date)}</td>
     <td>${esc(t.description)}<span class="meta">${esc(t.account)}${t.payee ? ` · to <b>${esc(t.payee)}</b>` : ''}</span></td>${amtCell(t.amount)}
     <td>${!edit ? esc(t.category) : withPayee && t.amount < 0 ? payBox(t, '', 'Pick a category') : sel(t, t.category === 'Uncategorized' ? 'Pick a category' : undefined)}</td></tr>`).join('');
+
+  // Suggested from your choices: pre-filled, saved only when you click.
+  const mineRows = g.mine.slice(0, SHOW).map(t => `<tr data-id="${esc(t.id)}" data-hold="1"><td class="dt">${niceDate(t.date)}</td>
+    <td>${esc(t.description)}<span class="meta">${esc(t.account)} · now in ${esc(t.category)} · Ledger suggests <b>${esc(t.guess)}</b></span></td>
+    ${amtCell(t.amount)}
+    <td>${edit ? `<div class="rvcheck"><select class="rvcat" aria-label="Category">${opts.catOptions(t.guess)}</select>
+      <button class="btn sm" data-act="keep">Save</button></div>` : esc(t.guess)}</td></tr>`).join('');
 
   const known = t => t.guess && !['Uncategorized', REVIEW, LARGE].includes(t.guess) ? t.guess : null;
   const largeRows = g.large.slice(0, SHOW).map(t => `<tr data-id="${esc(t.id)}"><td class="dt">${niceDate(t.date)}</td>
@@ -121,6 +131,8 @@ export function render(el, opts) {
   el.innerHTML = `
     <div class="ph"><h2>To review</h2><span class="hint">${search ? `<b>${total} of ${all}</b> match “${esc(search.q)}”. <a href="#" id="rvclear">Show all ${all}</a>` : `${total} item${total === 1 ? '' : 's'} Ledger wasn't sure about. Everything else is already filed.`}</span></div>
     <datalist id="rvpayees">${payees.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
+    ${section('mine', 'Suggested from your choices', 'You filed something like these before, so Ledger filled in the same category. Nothing is saved until you click Save. Change the category first if it doesn&#39;t fit.', mineRows, g.mine,
+      edit && g.mine.length > 1 ? `<button class="btn sm" data-allmine>Save all ${g.mine.length} as suggested</button>` : '')}
     ${section('large', 'Large items to sort', 'Money out over $5,000. Type who it went to and pick a category. Counted as expenses until you sort them. Money you lent goes under Loans to others; equipment, vehicles and property usually get depreciated: tell your CPA about those.', largeRows, g.large,
       edit && guessed.length > 1 ? `<button class="btn sm ghost" data-allguess>Accept all ${guessed.length} guesses</button>` : '')}
     ${section('pay', 'Checks, Zelle &amp; app payments', 'Counted as expenses and on the 1099 list. Pick who it went to: your contractors are at the top of the list, and their kind of work fills in by itself. Ledger remembers each payee next time.', payRows, g.pay,
@@ -149,11 +161,9 @@ export function render(el, opts) {
     if (!category) { $('.rvcat', tr).focus(); return toast('Pick a category.'); }
     b.disabled = true;
     try {
-      const r = await savePaid(tr, payee, category);
+      await savePaid(tr, payee, category);
       await opts.reload();
-      toast(!payee ? `Filed as ${category}.` : r.alsoNamed
-        ? `Paid to ${payee}, filed as ${category}. ${r.alsoNamed} more payment${r.alsoNamed === 1 ? '' : 's'} to the same person ${r.alsoNamed === 1 ? 'was' : 'were'} filled in too, and later ones will be.`
-        : `Paid to ${payee}, filed as ${category}. Their next payment files itself.`);
+      toast(!payee ? `Filed as ${category}.` : `Paid to ${payee}, filed as ${category}. Their other payments now show ${payee} filled in, ready to save.`);
     } catch (e) { toast(e.message); b.disabled = false; }
   });
   // Accept every suggested payee in the list in one go.
@@ -171,7 +181,7 @@ export function render(el, opts) {
   });
   $$('.rvcat', el).forEach(s => s.onchange = () => {
     const tr = s.closest('tr');
-    if (tr.dataset.no || $('.rvpayee', tr)) return; // payments save with their payee
+    if (tr.dataset.no || tr.dataset.hold || $('.rvpayee', tr)) return; // payments and suggestions save with their button
     if (s.value) opts.fileTx(tr.dataset.id, s.value);
   });
   $$('[data-act="name"]', el).forEach(b => b.onclick = async () => {
@@ -184,6 +194,15 @@ export function render(el, opts) {
       await opts.reload();
       toast(`Check #${tr.dataset.no} to ${payee} filed as ${r.category}.`);
     } catch (e) { toast(e.message); b.disabled = false; }
+  });
+  $$('[data-act="keep"]', el).forEach(b => b.onclick = () => { b.disabled = true; opts.fileTx(b.closest('tr').dataset.id, $('.rvcat', b.closest('tr')).value); });
+  $('[data-allmine]', el)?.addEventListener('click', async e => {
+    e.target.disabled = true;
+    const by = new Map();
+    for (const t of g.mine) by.set(t.guess, [...(by.get(t.guess) || []), t.id]);
+    for (const [category, ids] of by) await api(B('/transactions/bulk'), { json: { ids, category } });
+    await opts.reload();
+    toast(`Saved ${g.mine.length} as suggested.`);
   });
   $$('[data-yes]', el).forEach(b => b.onclick = () => opts.fileTx(b.closest('tr').dataset.id, b.dataset.yes));
   $('[data-allguess]', el)?.addEventListener('click', async () => {

@@ -156,8 +156,8 @@ async function fileTx(id, cat) {
     await load();
     const ids = r.learned.map(x => x.id), pat = r.learned[0]?.pattern;
     const forget = async () => { for (const rid of ids) await api(B(`/rules/${rid}`), { method: 'DELETE' }); };
-    toast(pat ? `Filed as ${cat}. From now on “${pat}” goes to ${cat}${r.changed ? `, and ${r.changed} more like it moved` : ''}.` : `Filed as ${cat}.`, [
-      ...(pat ? [{ label: 'Just this one', run: async () => { await forget(); await load(); toast(`Only this one is ${cat}.`); } }] : []),
+    toast(pat ? `Filed this one as ${cat}. Nothing else moved.${r.suggested ? ` ${r.suggested} more from “${pat}” wait in To review with ${cat} filled in.` : ` Next time “${pat}” comes up, ${cat} is suggested.`}` : `Filed as ${cat}.`, [
+      ...(pat ? [{ label: 'Don\u2019t suggest it', run: async () => { await forget(); await load(); toast(`Only this one is ${cat}.`); } }] : []),
       { label: 'Undo', run: async () => { await forget(); await api(B('/transactions/restore'), { json: { rows: before } }); await load(); toast('Undone.'); } },
     ], 12000);
   } catch (err) { toast(err.message); load(); }
@@ -385,7 +385,7 @@ function renderAdmin() {
   $('#imports').innerHTML = d.imports.map(i => `<li><span><b>${esc(i.account)}</b><span class="sub">${esc(i.filename)} · ${i.remaining} transaction${i.remaining === 1 ? '' : 's'}${i.first ? ` · ${esc(i.first)} to ${esc(i.last)}` : ''}${i.skipped ? ` · ${i.skipped} duplicate${i.skipped === 1 ? '' : 's'} skipped` : ''} ${balTag(i.check)}</span></span><button class="x" data-imp="${i.id}">Remove</button></li>`).join('')
     || '<li class="hint">No statements yet.</li>';
   $('#rulecat').innerHTML = catOptions(d.categories.find(c => c.kind === 'spend')?.name);
-  $('#rules').innerHTML = d.rules.map(r => `<li><span><span class="pat">“${esc(r.pattern)}”</span> → ${esc(r.category)}<span class="sub">${r.origin === 'claude' ? 'Suggested by Claude' : 'Your rule'}</span></span><button class="x" data-rule="${r.id}">Delete</button></li>`).join('')
+  $('#rules').innerHTML = d.rules.map(r => `<li><span><span class="pat">“${esc(r.pattern)}”</span> → ${esc(r.category)}<span class="sub">${r.origin === 'claude' ? 'Suggested by Claude' : r.origin === 'learned' ? 'Learned from your choices: suggests, you save' : 'Your rule: files by itself'}</span></span><button class="x" data-rule="${r.id}">Delete</button></li>`).join('')
     || '<li class="hint">No rules yet. Change a transaction\'s category and Ledger offers to make one.</li>';
   const fixed = ['Uncategorized', 'Transfers'];
   $('#catform').hidden = !can('settings');
