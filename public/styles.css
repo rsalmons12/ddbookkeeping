@@ -92,6 +92,13 @@ table.tx{width:100%;border-collapse:collapse;font-size:15px}
 .tx tr:hover td{background:var(--panel)}
 .tx .num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .tx td.amt{font-weight:600}.tx td.amt.pos{color:var(--good)}
+.amt .dir{display:block;width:max-content;margin:0 0 2px auto;padding:1px 7px;border-radius:9px;font-size:11px;font-weight:700;letter-spacing:.02em;text-transform:uppercase}
+.amt .dir.in{background:light-dark(#dcf3e4,#123222);color:var(--good)}
+.amt .dir.out{background:var(--panel);color:var(--mute);border:1px solid var(--line)}
+.dirpick{display:inline-flex;gap:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;vertical-align:middle}
+.dirpick button{all:unset;cursor:pointer;padding:5px 12px;font-size:14px;font-weight:600}
+.dirpick button+button{border-left:1px solid var(--line)}
+.dirpick button.on{background:var(--ink);color:var(--bg)}
 .tx td.dt{white-space:nowrap;color:var(--mute);font-variant-numeric:tabular-nums}
 .tx .ck{width:36px}.tx input[type=checkbox]{width:18px;height:18px;accent-color:var(--red)}
 .tx .desc{overflow-wrap:anywhere}

@@ -1,4 +1,4 @@
-import { $, $$, esc, fmt, fmt0, MONTHS, monthName, api, toast, ctx, can, B, today, plural, dialog, closeDialog, catOptions as catOpts } from './lib.js';
+import { $, $$, esc, fmt, fmt0, amtCell, MONTHS, monthName, api, toast, ctx, can, B, today, plural, dialog, closeDialog, catOptions as catOpts } from './lib.js';
 import * as invoices from './invoices.js';
 import * as reports from './reports.js';
 import * as budgets from './budgets.js';
@@ -15,7 +15,7 @@ const short = n => n < 0 ? '−' + short(-n) : Math.abs(n) >= 1000 ? '$' + (n / 
 const prevMonth = k => { let [y, m] = k.split('-').map(Number); m--; if (!m) { m = 12; y--; } return `${y}-${String(m).padStart(2, '0')}`; };
 const SRC = { rule: 'your rule', claude: 'Claude', final: 'Claude', manual: '', auto: '' };
 
-const S = { data: null, period: '', q: '', cat: '', acct: '', sel: new Set(), lim: 200, kinds: {}, only: null, onlyLabel: '' };
+const S = { data: null, period: '', q: '', cat: '', acct: '', dir: '', sel: new Set(), lim: 200, kinds: {}, only: null, onlyLabel: '' };
 
 async function load() {
   S.data = await api(B('/data'));
@@ -254,11 +254,16 @@ const searchAll = () => searchWords().length && !S.qPeriod;
 
 function filtered() {
   const words = searchWords();
-  if (S.only) return S.data.transactions.filter(t => S.only.has(t.id));
-  return S.data.transactions.filter(t => (searchAll() || inPeriod(t)) && (!S.cat || t.category === S.cat) && (!S.acct || t.account === S.acct) && matches(t, words));
+  const way = t => !S.dir || (S.dir === 'in' ? t.amount > 0 : t.amount < 0); // the Money in / Money out switch
+  if (S.only) return S.data.transactions.filter(t => S.only.has(t.id) && way(t));
+  return S.data.transactions.filter(t => way(t) && (searchAll() || inPeriod(t)) && (!S.cat || t.category === S.cat) && (!S.acct || t.account === S.acct) && matches(t, words));
 }
 
 function renderTable() {
+  $$('#dirpick button').forEach(b => {
+    b.classList.toggle('on', b.dataset.dir === S.dir);
+    b.onclick = () => { S.dir = b.dataset.dir; S.lim = 200; renderTable(); };
+  });
   const rows = filtered();
   const shown = rows.slice(0, S.lim);
   const sum = rows.reduce((a, t) => a + t.amount, 0);
@@ -278,7 +283,7 @@ function renderTable() {
     <td class="dt">${dfmt(t.date)}</td>
     <td class="desc">${esc(t.description)}<span class="meta">${esc(t.account)}${can('write') ? `<button class="notebtn">${t.note ? 'edit note' : 'add note'}</button><button class="notebtn attach">${t.files ? '' : 'attach receipt'}</button>` : ''}${t.files ? `<button class="notebtn files">${plural(t.files, 'file')}</button>` : ''}</span>${t.note ? `<span class="note">${esc(t.note)}</span>` : ''}</td>
     <td class="cat">${can('write') ? `<select class="catsel${t.category === 'Uncategorized' ? ' unc' : ''}" aria-label="Category">${catOptions(t.category)}</select>` : `<span class="catro${t.category === 'Uncategorized' ? ' unc' : ''}">${esc(t.category)}</span>`}${SRC[t.source] ? `<span class="src">by ${SRC[t.source]}</span>` : ''}${months.badge(t)}</td>
-    <td class="num amt${t.amount > 0 ? ' pos' : ''}">${t.amount > 0 ? '+' : ''}${fmt(t.amount)}</td></tr>`).join('')
+    ${amtCell(t.amount)}</tr>`).join('')
     || `<tr><td colspan="5" class="hint" style="padding:20px 8px">Nothing matches. Try another period or clear the filters.</td></tr>`;
   $('#more').hidden = rows.length <= S.lim;
   $('#more').textContent = `Show more (${(rows.length - S.lim).toLocaleString()} left)`;

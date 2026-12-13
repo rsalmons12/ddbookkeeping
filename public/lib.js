@@ -6,6 +6,11 @@ const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD
 const money0 = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 export const fmt = n => money.format(n);
 export const fmt0 = n => money0.format(n);
+// An amount cell that says plainly which way the money went: "Money in +$400.00" in green,
+// "Money out −$400.00" otherwise.
+export const amtCell = n => n > 0
+  ? `<td class="num amt pos"><span class="dir in">Money in</span>+${fmt(n)}</td>`
+  : `<td class="num amt neg"><span class="dir out">Money out</span>−${fmt(Math.abs(n))}</td>`;
 export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 export const monthName = (k, s) => { const [y, m] = k.split('-'); return (s ? MONTHS[+m - 1].slice(0, 3) : MONTHS[+m - 1]) + ' ' + y; };
 export const niceDate = d => { if (!d) return ''; const [y, m, dd] = d.split('-'); return `${MONTHS[+m - 1].slice(0, 3)} ${+dd}, ${y}`; };
