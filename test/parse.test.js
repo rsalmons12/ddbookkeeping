@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseCSV, parseOFX, parsePDFLines, parseDate, parseAmount, guessFlip } from '../lib/parse.js';
-import { categorize, merchantKey } from '../lib/categorize.js';
+import { categorize, categorizeFor, merchantKey, BUSINESS_CATEGORIES } from '../lib/categorize.js';
 
 test('dates', () => {
   assert.equal(parseDate('11/04/2026'), '2026-11-04');
@@ -87,4 +87,12 @@ test('categorize', () => {
   assert.equal(categorize('HARBOR SUPPLY 4482', -10, [{ pattern: 'harbor supply', category: 'Shopping' }]), 'Shopping');
   assert.equal(merchantKey('POS DEBIT SQ *BLUE BOTTLE 0042 OAKLAND'), 'blue bottle');
   assert.equal(merchantKey('PAYPAL *KJMSTUDIO'), 'kjmstudio');
+});
+
+test('DoorDash is Supplies in business books', () => {
+  const names = BUSINESS_CATEGORIES.map(([n]) => n);
+  for (const d of ['DOORDASH*CHIPOTLE', 'DD *DOORDASH SUBWAY', 'DOORDASHDASHPASS', 'DOOR DASH 855-973-1040 CA', 'POS DEBIT DOORDASH*THAI BASIL'])
+    assert.equal(categorizeFor(d, -24.5, names), 'Supplies', d);
+  // Personal books still call it dining.
+  assert.equal(categorize('DOORDASH*CHIPOTLE', -24.5, []), 'Dining');
 });
