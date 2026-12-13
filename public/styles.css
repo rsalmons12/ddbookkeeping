@@ -484,3 +484,10 @@ details.ifile>summary.h{display:block}details.ifile>summary.h span{margin-left:8
 .top .topq::placeholder{color:#999}
 .qper{margin-left:8px;font-size:13px;white-space:nowrap}
 @media (max-width:700px){.top .topq{min-width:0;width:100%;order:-1}}
+
+/* Estimated tax owed */
+.owedform{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px 14px;margin:10px 0 14px}
+.owedform .field{display:flex;flex-direction:column;gap:4px;font-size:13px}
+.owedform input,.owedform select{width:100%}
+table.owed{max-width:640px}
+table.owed th .sub{font-weight:400;font-size:12px;color:var(--mute);margin-top:2px}

@@ -1,5 +1,6 @@
 // Profit & Loss and the Schedule C tax summary.
 import { $, $$, esc, fmt, monthName, api, B, can, toast } from './lib.js';
+import { estimate, dueDates, STATUSES } from './taxcalc.js';
 
 const y = new Date().getFullYear();
 const pad = n => String(n).padStart(2, '0');
@@ -37,6 +38,10 @@ export async function show(el, opts = {}) {
       <div class="ph"><h2>Tax summary (Schedule C)</h2><span class="dl"><a class="btn ghost" id="taxxlsx">Excel</a><a class="btn ghost" id="taxcsv">CSV</a></span></div>
       <p class="hint">For the tax year chosen above. A starting point for you or your accountant. Meals count at 50%. Not tax advice.</p>
       <div id="tax"></div>
+    </div>
+    <div class="panel" id="sec-owed">
+      <div class="ph"><h2>Estimated tax owed to the IRS</h2></div>
+      <div id="owed"></div>
     </div>
     <div class="panel" id="sec-writeoffs">
       <div class="ph"><h2>Write-offs</h2><span class="dl"><a class="btn ghost" id="woxlsx">Excel</a></span></div>
@@ -89,6 +94,7 @@ async function pnl(el) {
 
 async function tax(el) {
   const r = await api(B(`/reports/tax?year=${st.year}`));
+  owed(el, r);
   $('#tax', el).innerHTML = `
     <div class="kpis">
       <div class="kpi"><div class="l">Gross income</div><div class="v">${fmt(r.grossIncome)}</div></div>
@@ -100,6 +106,62 @@ async function tax(el) {
       <tbody>${r.lines.map(l => `<tr><th scope="row">${esc(l.line)}</th><td>${esc(l.categories.join(', '))}</td><td class="num">${fmt(l.amount)}</td><td class="num">${l.kind === 'income' ? '' : fmt(l.deductible)}</td></tr>`).join('')
         || '<tr><td colspan="4" class="hint">Nothing recorded for this year.</td></tr>'}</tbody>
     </table></div>`;
+}
+
+// What the profit could cost in tax: federal income tax, self-employment tax and, if given, state.
+// The owner's own details (filing status, share, other income) are kept in this browser only.
+const OWED_KEY = () => 'ledger-taxest:' + B('');
+const owedOpts = () => { try { return { status: 'single', share: 100, other: 0, wages: 0, paid: 0, state: 0, ...JSON.parse(localStorage.getItem(OWED_KEY()) || '{}') }; } catch { return { status: 'single', share: 100, other: 0, wages: 0, paid: 0, state: 0 }; } };
+function owed(el, tax) {
+  const o = owedOpts();
+  const draw = () => {
+    const e = estimate({ year: tax.year, profit: tax.netProfit, share: o.share / 100, status: o.status, other: +o.other, wages: +o.wages, paid: +o.paid, stateRate: o.state / 100 });
+    const pct = n => `${(n * 100).toFixed(n && n < 0.1 ? 1 : 0)}%`;
+    const row = (label, v, cls = '', note = '') => `<tr class="${cls}"><th scope="row">${label}${note ? `<div class="sub">${note}</div>` : ''}</th><td class="num">${fmt(v)}</td></tr>`;
+    $('#owedout', el).innerHTML = tax.netProfit <= 0
+      ? `<p class="hint">No profit in ${esc(tax.year)} so far (net profit ${fmt(tax.netProfit)}), so no tax is owed on this business. A loss can lower the tax on your other income: ask your CPA.</p>`
+      : `<div class="kpis">
+          <div class="kpi out"><div class="l">Estimated tax on this business</div><div class="v">${fmt(e.total).replace(/\.\d\d$/, '')}</div><div class="d">about ${pct(e.effective)} of your profit</div></div>
+          <div class="kpi${e.owed ? ' out' : ''}"><div class="l">Still to pay</div><div class="v">${fmt(e.owed).replace(/\.\d\d$/, '')}</div><div class="d">after ${fmt(e.paid).replace(/\.\d\d$/, '')} already paid</div></div>
+          <div class="kpi"><div class="l">Each quarter</div><div class="v">${fmt(e.quarterly).replace(/\.\d\d$/, '')}</div><div class="d">${dueDates(tax.year).map(d => d.replace(/, \d{4}$/, '')).join(' · ')}</div></div>
+        </div>
+        <div class="scroll"><table class="report owed">
+          <tbody>
+            ${row('Net profit (from the tax summary)', e.profit)}
+            ${o.share < 100 ? row(`Your share (${o.share}%)`, e.yourProfit) : ''}
+            ${row('Self-employment tax', e.seTax, '', 'Social Security and Medicare: 15.3% of 92.35% of the profit, Social Security only up to the yearly limit')}
+            ${row('Federal income tax on this profit', e.federal, '', `After the ${fmt(e.standard).replace(/\.\d\d$/, '')} standard deduction, half the self-employment tax${e.qbi ? ` and a ${fmt(e.qbi).replace(/\.\d\d$/, '')} business-income (QBI) deduction` : ''}. Top rate reached: ${pct(e.marginal)}.`)}
+            ${o.state > 0 ? row(`State income tax (${o.state}%)`, e.state) : ''}
+            ${row('Estimated total', e.total, 'sum')}
+            ${e.paid ? row('Already paid', -e.paid) : ''}
+            ${row('Still to pay', e.owed, 'net')}
+          </tbody></table></div>
+        ${e.ratesYear !== Number(tax.year) ? `<p class="hint">Uses ${e.ratesYear} tax rates; ${esc(tax.year)}'s aren't built in yet.</p>` : ''}`;
+  };
+  const num = (id, label, v, extra = '') => `<label class="field">${label}<input type="number" id="${id}" value="${esc(v)}" min="0" step="any" ${extra}></label>`;
+  $('#owed', el).innerHTML = `
+    <p class="hint">A rough guide to how much to set aside for ${esc(tax.year)}, worked out from the net profit in the tax summary above. Not tax advice: your CPA has the final number.</p>
+    ${tax.uncategorized ? `<p class="warnline">${tax.uncategorized} transaction${tax.uncategorized === 1 ? '' : 's'} still need a category. Large items still to sort count as expenses, which can make this estimate too low. <a href="#overview">Sort them</a></p>` : ''}
+    <div class="owedform">
+      <label class="field">Filing status<select id="ostatus">${Object.entries(STATUSES).map(([k, v]) => `<option value="${k}"${k === o.status ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+      ${num('oshare', 'Your share of the profit (%)', o.share, 'max="100"')}
+      ${num('oother', 'Other income on your return ($)', o.other)}
+      ${num('owages', 'Of that, W-2 wages ($)', o.wages)}
+      ${num('opaid', 'Tax already paid for the year ($)', o.paid)}
+      ${num('ostate', 'State income tax rate (%)', o.state, 'max="20"')}
+    </div>
+    <div id="owedout"></div>
+    <p class="hint">Counts a sole owner or partner paying tax on the profit personally. If the business is an S corporation or a C corporation, it's taxed differently: ask your CPA.
+      Money filed as Transfer, such as a property sale, isn't counted; the gain on a sale is taxed separately.
+      With partners, enter your share: each partner pays on their own share. These details are kept in this browser only.</p>`;
+  const map = { ostatus: 'status', oshare: 'share', oother: 'other', owages: 'wages', opaid: 'paid', ostate: 'state' };
+  for (const [id, key] of Object.entries(map)) $('#' + id, el).addEventListener(id === 'ostatus' ? 'change' : 'input', e => {
+    o[key] = id === 'ostatus' ? e.target.value : Math.max(0, Number(e.target.value) || 0);
+    if (key === 'share') o.share = Math.min(100, o.share);
+    localStorage.setItem(OWED_KEY(), JSON.stringify(o));
+    draw();
+  });
+  draw();
 }
 
 // Who may need a 1099, and whether their W-9 is in.
