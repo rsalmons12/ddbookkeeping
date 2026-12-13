@@ -6,6 +6,8 @@ import * as contractors from './contractors.js';
 
 const REVIEW = 'Checks & payments to review', CCP = 'Credit card payments', LARGE = 'Large items to sort';
 const isCard = a => /\b(card|visa|amex|american express|mastercard|master card|discover|credit)\b/i.test(String(a || ''));
+// Wording that means money came in (a deposit, an incoming wire): shown as out, it was read the wrong way.
+const LOOKS_IN = /\b(deposit|incoming|wire in|wire from|credit|refund|transfer from)\b/i;
 const NOT_OWN = /\b(cashier'?s?|official|teller|counter|certified|treasurer'?s?)\s+(check|chk|cheque)|\bmoney orders?\b|\b(check|checks|chk)\s+(order|orders|printing|print)\b|\breturned\b|\breturn(ed)? item\b|\bdeposited item\b|\bchargeback\b/i;
 // Only your own numbered checks: a cashier's check, money order or returned item carries the bank's number.
 const checkNo = d => NOT_OWN.test(String(d)) ? null : (String(d).match(/\b(?:check|chk|ck|cheque)\s*(?:no\.?|number|num|#)?\s*#?\s*0*(\d{1,10})\b/i) || [])[1] || null;
@@ -138,7 +140,7 @@ export function render(el, opts) {
 
   const known = t => t.guess && !['Uncategorized', REVIEW, LARGE].includes(t.guess) ? t.guess : null;
   const largeRows = g.large.slice(0, SHOW).map(t => `<tr data-id="${esc(t.id)}"><td class="dt">${niceDate(t.date)}</td>
-    <td>${esc(t.description)}<span class="meta">${esc(t.account)}${known(t) ? ` · Ledger's guess: <b>${esc(known(t))}</b>` : ''}</span></td>
+    <td>${esc(t.description)}<span class="meta">${esc(t.account)}${known(t) ? ` · Ledger's guess: <b>${esc(known(t))}</b>` : ''}${edit ? ` · <a href="#" data-flip>${LOOKS_IN.test(t.description) ? '<b>This is money in, not out</b>' : 'Wrong way? It’s money in'}</a>` : ''}</span></td>
     ${amtCell(t.amount)}
     <td>${edit ? `${known(t) ? `<button class="btn sm rvyes" data-yes="${esc(known(t))}">Yes, ${esc(known(t))}</button>` : ''}
       ${payBox(t, '', known(t) ? 'Or pick another' : 'Pick a category', 'Pay to: who got it?')}` : ''}</td></tr>`).join('');
@@ -175,6 +177,16 @@ export function render(el, opts) {
     const c = contractors.find(crew, i.value), s = $('.rvcat', i.closest('tr'));
     if (c?.category && [...s.options].some(o => o.value === c.category)) s.value = c.category;
   }));
+  // A line read the wrong way round: switch it between money in and money out.
+  $$('[data-flip]', el).forEach(a => a.onclick = async e => {
+    e.preventDefault();
+    const tr = a.closest('tr');
+    try {
+      const r = await api(B('/transactions/' + encodeURIComponent(tr.dataset.id)), { method: 'PATCH', json: { flip: true } });
+      await opts.reload();
+      toast(r.amount > 0 ? `Switched to money in${r.category ? `, now in ${r.category}` : ''}. Undo is in History.` : 'Switched to money out. Undo is in History.');
+    } catch (err) { toast(err.message); }
+  });
   // Saving one row, without reloading (so several can be saved at once).
   const savePaid = (tr, payee, category) => api(B('/transactions/' + encodeURIComponent(tr.dataset.id)), { method: 'PATCH', json: { payee, category, ...(payee ? { learn: false } : {}) } });
   const saveCheck = (tr, payee) => {

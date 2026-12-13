@@ -1111,3 +1111,20 @@ test('A line with only bank wording teaches nothing', { skip }, async () => {
   tx = (await a(`${B}/data`)).data.transactions;
   assert.ok(!tx.some(t => t.guess === 'Sales'), 'nothing else gets Sales suggested');
 });
+
+test('An incoming wire read as money out can be switched to money in', { skip }, async () => {
+  const a = S.a;
+  const B = `/api/b/${(await a('/api/me')).data.books.find(b => b.name === 'Phone Pay Co').id}`;
+  const form = new FormData();
+  form.append('files', new Blob([['Date,Description,Amount', '2025-10-10,"WIRE TRANSFER INCOMING, 1/MASSACHUSETTS IOLTA TRUST ACCOUNT",-1063370'].join('\n')]), 'oct.csv');
+  await a(`${B}/import`, { json: { files: (await a(`${B}/preview`, { form })).data.files } });
+  let t = (await a(`${B}/data`)).data.transactions.find(x => x.amount === -1063370);
+  assert.equal(t.category, 'Large items to sort');
+  const r = (await a(`${B}/transactions/${t.id}`, { method: 'PATCH', json: { flip: true } })).data;
+  assert.equal(r.amount, 1063370);
+  t = (await a(`${B}/data`)).data.transactions.find(x => x.id === t.id);
+  assert.equal(t.amount, 1063370);
+  assert.equal(t.category, 'Uncategorized', 'money in to sort, no longer a large item');
+  const h = (await a(`${B}/history`)).data;
+  assert.equal((h.changes || h)[0].label, 'Switched money in / money out');
+});

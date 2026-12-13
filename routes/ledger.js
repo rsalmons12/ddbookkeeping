@@ -328,6 +328,17 @@ export function ledgerRoutes(pool, loadBook) {
     const bookId = req.book.id;
     const { category, note } = req.body || {};
     let taught = { learned: [], changed: 0 };
+    // The statement was read the wrong way round for this line: money in shown as out, or out as in.
+    if (req.body?.flip) {
+      const [t] = await all('SELECT description, amount::float, account, source FROM transactions WHERE book_id = $1 AND id = $2', [bookId, req.params.id]);
+      if (!t) return res.status(404).json({ error: 'Not found' });
+      const amount = -t.amount;
+      let f = { category: undefined };
+      if (!['manual', 'final'].includes(t.source)) f = fileIt(t.description, amount, await orderedRules(bookId), await categoryNames(bookId), t.account);
+      await pool.query(`UPDATE transactions SET amount = $3, category = COALESCE($4, category), source = COALESCE($5, source), guess = $6 WHERE book_id = $1 AND id = $2`,
+        [bookId, req.params.id, amount, f.category ?? null, f.category ? f.source : null, f.category ? f.guess ?? null : null]);
+      if (category === undefined && note === undefined) return res.json({ ok: true, amount, category: f.category });
+    }
     // Who a Zelle, Cash App or other payment went to (for the 1099 list).
     if (req.body?.payee !== undefined) {
       const payee = String(req.body.payee || '').trim().slice(0, 120);
