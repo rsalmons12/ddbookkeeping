@@ -1098,3 +1098,16 @@ test('A debit-card line with only bank wording is DoorDash, filed as Supplies', 
   assert.equal(tx.find(t => t.amount === -31.4).category, 'Supplies');
   assert.equal(tx.find(t => t.amount === -6.25).category, 'Meals', 'a line that names another merchant is not DoorDash');
 });
+
+test('A line with only bank wording teaches nothing', { skip }, async () => {
+  const a = S.a;
+  const B = `/api/b/${(await a('/api/me')).data.books.find(b => b.name === 'Phone Pay Co').id}`;
+  const form = new FormData();
+  form.append('files', new Blob([['Date,Description,Amount', '2026-08-20,DEBIT,-8000', '2026-08-21,DEBIT,-120', '2026-08-22,"DEBIT POS AP, AUT 082225 DDA PURCHASE AP",-15.74'].join('\n')]), 'aug.csv');
+  await a(`${B}/import`, { json: { files: (await a(`${B}/preview`, { form })).data.files } });
+  let tx = (await a(`${B}/data`)).data.transactions;
+  const r = (await a(`${B}/transactions/${tx.find(t => t.amount === -8000).id}`, { method: 'PATCH', json: { category: 'Sales' } })).data;
+  assert.deepEqual(r.learned, [], 'no rule from the word DEBIT');
+  tx = (await a(`${B}/data`)).data.transactions;
+  assert.ok(!tx.some(t => t.guess === 'Sales'), 'nothing else gets Sales suggested');
+});

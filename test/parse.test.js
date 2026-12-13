@@ -96,3 +96,44 @@ test('DoorDash is Supplies in business books', () => {
   // Personal books still call it dining.
   assert.equal(categorize('DOORDASH*CHIPOTLE', -24.5, []), 'Dining');
 });
+
+test('PDF statement sections decide money in and out', () => {
+  const r = parsePDFLines([
+    'Deposits and Other Credits',
+    'POSTING DATE DESCRIPTION AMOUNT',
+    '08/01 DEPOSIT 11,250.00',
+    '08/04 DEBIT CARD CREDIT, AUT 073125 VISA DDA REF 45.71',
+    'Subtotal: 11,295.71',
+    'Withdrawals and Other Debits',
+    'POSTING DATE DESCRIPTION AMOUNT',
+    '08/14 WIRE TRANSFER FEE 15.00',
+    '08/15 WIRE TRANSFER OUTGOING, KA Management Inc 125,000.00',
+    '08/15 DEBIT 125,000.00',
+    'Deposit Account Statement Page 2 of 4', // a page header must not switch to money in
+    '08/20 WIRE TRANSFER OUTGOING, Andrea Gates 75,000.00',
+    '08/25 DEBIT POS AP, AUT 082425 DDA PURCHASE AP 418.99',
+    'Subtotal: 325,434.00',
+  ]);
+  const amt = d => r.rows.find(x => x.description.startsWith(d)).amount;
+  assert.equal(r.hasDebitCredit, true, 'no flipping the whole file');
+  assert.equal(amt('DEPOSIT'), 11250);
+  assert.equal(amt('DEBIT CARD CREDIT'), 45.71, 'a refund is money in');
+  assert.equal(amt('WIRE TRANSFER FEE'), -15);
+  assert.equal(amt('WIRE TRANSFER OUTGOING, KA'), -125000);
+  assert.equal(amt('WIRE TRANSFER OUTGOING, Andrea'), -75000, 'still money out after a page header');
+  assert.equal(amt('DEBIT POS AP'), -418.99);
+});
+
+test('PDF lines with no section go by their wording', () => {
+  const r = parsePDFLines(['08/01 DEPOSIT 9,000.00', '08/04 DEBIT CARD CREDIT, AUT 073125 VISA DDA REF 45.71', '08/05 DEBIT POS AP, AUT 080525 DDA PURCHASE AP 20.48']);
+  assert.deepEqual(r.rows.map(x => x.amount), [9000, 45.71, -20.48]);
+  assert.equal(r.hasDebitCredit, true);
+});
+
+test('Wires are payments to someone, wire fees are bank fees', () => {
+  const names = BUSINESS_CATEGORIES.map(([n]) => n);
+  assert.equal(categorizeFor('WIRE TRANSFER FEE', -15, names), 'Bank fees');
+  assert.equal(categorizeFor('WIRE TRANSFER OUTGOING, KA Management Inc', -125000, names), 'Uncategorized');
+  assert.equal(categorizeFor('ONLINE TRANSFER TO SAVINGS', -500, names), 'Transfers', 'moving your own money is still a transfer');
+  assert.equal(categorize('WIRE TRANSFER FEE', -15, []), 'Fees & interest');
+});

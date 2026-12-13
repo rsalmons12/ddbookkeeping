@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { tx } from '../lib/db.js';
 import { need } from '../lib/access.js';
-import { categorizeFor, merchantKey, paymentKey, normalize, resolveCategory, LARGE, LARGE_CAT, accountFromFile } from '../lib/categorize.js';
+import { categorizeFor, merchantKey, namesSomeone, paymentKey, normalize, resolveCategory, LARGE, LARGE_CAT, accountFromFile } from '../lib/categorize.js';
 import { parseCSVText, parseRows, parseOFX, parsePDFLines, xlsxToRows, pdfToLines, guessFlip, balanceCheck } from '../lib/parse.js';
 import { aiEnabled, extractFromPDF, categorizeWithClaude, decideWriteOffs } from '../lib/ai.js';
 import { sendXLSX } from '../lib/table.js';
@@ -96,7 +96,8 @@ export function ledgerRoutes(pool, loadBook) {
   async function learn(bookId, ids, category) {
     if (['Uncategorized', 'Checks & payments to review', LARGE_CAT].includes(category)) return { learned: [], changed: 0 };
     const rows = await all('SELECT description FROM transactions WHERE book_id = $1 AND id = ANY($2::text[])', [bookId, ids]);
-    const keys = [...new Set(rows.filter(t => !checkNumber(t.description)).map(t => merchantKey(t.description)))]
+    // A line with only bank wording ("DEBIT", "DEPOSIT") names no one, so it teaches nothing.
+    const keys = [...new Set(rows.filter(t => !checkNumber(t.description) && namesSomeone(t.description)).map(t => merchantKey(t.description)))]
       .filter(k => k.length >= 3 && !/\d/.test(k)).slice(0, 200);
     if (!keys.length) return { learned: [], changed: 0 };
     const { rows: made } = await pool.query(`INSERT INTO rules (book_id, pattern, category, origin) SELECT $1, p, $3, 'learned' FROM unnest($2::text[]) AS p
