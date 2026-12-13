@@ -137,3 +137,21 @@ test('Wires are payments to someone, wire fees are bank fees', () => {
   assert.equal(categorizeFor('ONLINE TRANSFER TO SAVINGS', -500, names), 'Transfers', 'moving your own money is still a transfer');
   assert.equal(categorize('WIRE TRANSFER FEE', -15, []), 'Fees & interest');
 });
+
+test('cashier\'s checks, money orders, check orders and returned checks', () => {
+  const names = BUSINESS_CATEGORIES.map(([n]) => n);
+  const f = (d, a) => categorizeFor(d, a, names, 'Checking');
+  assert.equal(f('CHECK 1042', -500), 'Checks & payments to review');
+  assert.equal(f('CASHIERS CHECK 0012345678', -50000), 'Checks & payments to review');
+  assert.equal(f("CASHIER'S CHECK PURCHASE", -25000), 'Checks & payments to review');
+  assert.equal(f('MONEY ORDER', -300), 'Checks & payments to review');
+  assert.equal(f('OFFICIAL CHECK FEE', -10), 'Bank fees');
+  assert.equal(f('CHECK ORDER', -35), 'Bank fees');
+  assert.equal(f('CHECK PRINTING CHARGE', -42), 'Bank fees');
+  assert.equal(f('RETURNED CHECK 4411', -750), 'Uncategorized');
+  assert.equal(f('MOBILE CHECK DEPOSIT', 2500), 'Sales');
+  // No section heading: the wording decides the sign.
+  const { rows } = parsePDFLines(['08/01 MONEY ORDER 300.00', '08/02 RETURNED CHECK 4411 750.00', '08/03 DEPOSITED ITEM RETURNED 750.00',
+    '08/04 RETURNED ITEM FEE 12.00', '08/05 MOBILE CHECK DEPOSIT 2,500.00']);
+  assert.deepEqual(rows.map(r => r.amount), [-300, -750, -750, -12, 2500]);
+});

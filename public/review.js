@@ -6,7 +6,9 @@ import * as contractors from './contractors.js';
 
 const REVIEW = 'Checks & payments to review', CCP = 'Credit card payments', LARGE = 'Large items to sort';
 const isCard = a => /\b(card|visa|amex|american express|mastercard|master card|discover|credit)\b/i.test(String(a || ''));
-const checkNo = d => (String(d).match(/\b(?:check|chk|ck|cheque)\s*(?:no\.?|number|num|#)?\s*#?\s*0*(\d{1,10})\b/i) || [])[1] || null;
+const NOT_OWN = /\b(cashier'?s?|official|teller|counter|certified|treasurer'?s?)\s+(check|chk|cheque)|\bmoney orders?\b|\b(check|checks|chk)\s+(order|orders|printing|print)\b|\breturned\b|\breturn(ed)? item\b|\bdeposited item\b|\bchargeback\b/i;
+// Only your own numbered checks: a cashier's check, money order or returned item carries the bank's number.
+const checkNo = d => NOT_OWN.test(String(d)) ? null : (String(d).match(/\b(?:check|chk|ck|cheque)\s*(?:no\.?|number|num|#)?\s*#?\s*0*(\d{1,10})\b/i) || [])[1] || null;
 const days = (a, b) => Math.abs(new Date(a) - new Date(b)) / 864e5;
 const SHOW = 30;
 

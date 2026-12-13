@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { tx } from '../lib/db.js';
 import { need } from '../lib/access.js';
-import { categorizeFor, merchantKey, namesSomeone, paymentKey, normalize, resolveCategory, LARGE, LARGE_CAT, accountFromFile } from '../lib/categorize.js';
+import { categorizeFor, merchantKey, namesSomeone, paymentKey, normalize, notOwnCheck, resolveCategory, LARGE, LARGE_CAT, accountFromFile } from '../lib/categorize.js';
 import { parseCSVText, parseRows, parseOFX, parsePDFLines, xlsxToRows, pdfToLines, guessFlip, balanceCheck } from '../lib/parse.js';
 import { aiEnabled, extractFromPDF, categorizeWithClaude, decideWriteOffs } from '../lib/ai.js';
 import { sendXLSX } from '../lib/table.js';
@@ -15,6 +15,7 @@ const SOURCES = ['auto', 'rule', 'claude', 'manual', 'final'];
 
 // "CHECK 1042", "CHK #1042", "Check No. 1042" → "1042"
 export function checkNumber(description) {
+  if (notOwnCheck(description)) return null; // a cashier's check, money order or returned item
   const m = String(description).match(/\b(?:check|chk|ck|cheque)\s*(?:no\.?|number|num|#)?\s*#?\s*0*(\d{1,10})\b/i);
   return m ? m[1] : null;
 }
