@@ -37,7 +37,7 @@ export const unclear = a => a !== 'Bank account' && (/\b\d{1,2}[/-]\d{2,4}\b/.te
 
 const sums = list => ({ inn: list.filter(t => t.amount > 0).reduce((s, t) => s + t.amount, 0), out: list.filter(t => t.amount < 0).reduce((s, t) => s - t.amount, 0) });
 
-export function render(el, { transactions, imports = [], canWrite, show, remove, fix, rename }) {
+export function render(el, { transactions, imports = [], canWrite, show, remove, fix, rename, renameAll }) {
   const { junk, dups } = find(transactions, imports);
   const off = imports.filter(i => i.check && !i.check.ok);
   const per = {};
@@ -49,7 +49,7 @@ export function render(el, { transactions, imports = [], canWrite, show, remove,
   const dupAccts = [...new Set(dups.map(t => t.account))];
   el.hidden = false;
   el.innerHTML = `<div class="panel suspect">
-    <div class="ph"><h2>${junk.length || dups.length || off.length ? 'These totals may be off' : 'One account to sort out'}</h2>${canWrite && (junk.length || dups.length || off.length) ? '<button class="btn" id="fixall">Fix my books</button>' : ''}</div>
+    <div class="ph"><h2>${junk.length || dups.length || off.length ? 'These totals may be off' : vague.length > 1 ? 'Statements to put in an account' : 'One account to sort out'}</h2>${canWrite && (junk.length || dups.length || off.length) ? '<button class="btn" id="fixall">Fix my books</button>' : ''}</div>
     ${canWrite && (junk.length || dups.length || off.length) ? `<p class="hint fixwhat"><b>Fix my books</b> reads the statements Ledger kept again, splits checks run together on one line into one check each, and removes balance lines and lines imported twice. You can undo it.</p>` : ''}
     ${junk.length ? `<div class="sline"><p><b>${junk.length.toLocaleString()} line${junk.length === 1 ? '' : 's'} with no words in the description</b> (${fmt0(j.inn)} in, ${fmt0(j.out)} out).
       These are usually balances from a statement's "daily balance" table, or several checks run together, read from a PDF as if they were transactions.</p>
@@ -59,7 +59,12 @@ export function render(el, { transactions, imports = [], canWrite, show, remove,
       <span class="btns"><button class="btn sm ghost" data-show="dups">Show them</button>${canWrite ? '<button class="btn sm" data-rm="dups">Remove the repeats</button>' : ''}</span></div>` : ''}
     ${off.length ? `<div class="sline"><p><b>${off.length} statement${off.length === 1 ? '' : 's'} ${off.length === 1 ? 'doesn’t' : 'don’t'} add up</b>: starting balance plus the lines read here doesn’t equal the ending balance.
       ${off.slice(0, 6).map(i => `<br>${esc(i.account)} · ${esc(i.filename)}: off by ${fmt0(i.check.off)}`).join('')}${off.length > 6 ? '<br>…' : ''}</p></div>` : ''}
-    ${vague.length ? `<div class="sline vague"><p><b>Account${vague.length === 1 ? '' : 's'} named after a file</b>, not a real account. Say which account each one is, and Ledger moves its lines there (lines already in that account aren’t doubled).</p>
+    ${vague.length ? `<div class="sline vague"><p><b>${vague.length === 1 ? 'A statement is' : `${vague.length} statements are`} saved under a date or file name instead of an account</b>
+      (${vague.map(a => `“${esc(a)}”`).join(', ')}). Ledger treats each as a separate bank account, so it reports months as missing when they aren’t.
+      Say which account ${vague.length === 1 ? 'it is' : 'they are'}, and Ledger moves the lines there (lines already in that account aren’t doubled).</p>
+      ${canWrite && vague.length > 1 ? `<div class="renames allren"><label class="ren"><span><b>All ${vague.length} into one account</b> <small>${vague.reduce((s, a) => s + per[a], 0)} lines</small></span>
+        <input list="goodaccts" id="renall" placeholder="e.g. Business Checking" value="${esc(good[0] || '')}"><button class="btn sm" id="renallbtn">Move all</button></label></div>
+        <p class="hint">Or one at a time, if they’re from different accounts:</p>` : ''}
       ${canWrite ? `<datalist id="goodaccts">${good.map(a => `<option value="${esc(a)}">`).join('')}</datalist>
       <div class="renames">${vague.map((a, i) => `<label class="ren"><span>“${esc(a)}” <small>${per[a]} line${per[a] === 1 ? '' : 's'}</small></span>
         <input list="goodaccts" data-from="${i}" placeholder="e.g. Business Checking" value="${esc(good[0] || '')}"><button class="btn sm" data-ren="${i}">Move</button></label>`).join('')}</div>` : ''}</div>` : ''}
@@ -70,6 +75,11 @@ export function render(el, { transactions, imports = [], canWrite, show, remove,
   el.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => remove(pick(b.dataset.rm)));
   const fb = el.querySelector('#fixall');
   if (fb) fb.onclick = async () => { fb.disabled = true; fb.textContent = 'Fixing… (reading statements can take a minute)'; try { await fix(); } finally { fb.disabled = false; fb.textContent = 'Fix my books'; } };
+  el.querySelector('#renallbtn')?.addEventListener('click', () => {
+    const to = el.querySelector('#renall').value.trim();
+    if (!to) { el.querySelector('#renall').focus(); return; }
+    renameAll(vague, to);
+  });
   el.querySelectorAll('[data-ren]').forEach(b => b.onclick = () => {
     const to = el.querySelector(`[data-from="${b.dataset.ren}"]`).value.trim();
     if (to) rename(vague[b.dataset.ren], to);

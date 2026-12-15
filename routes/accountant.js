@@ -9,7 +9,7 @@ import { checkNumber, sendCSV } from './ledger.js';
 import { invoiceStatus } from './invoices.js';
 import { writeOff, WRITEOFF_LABELS, OPEN } from '../lib/writeoff.js';
 import { aiEnabled, decideWriteOffs, categorizeWithClaude } from '../lib/ai.js';
-import { LARGE_CAT } from '../lib/categorize.js';
+import { LARGE_CAT, unclearAccount } from '../lib/categorize.js';
 
 const B = '/api/b/:bookId';
 const r2 = n => Math.round(n * 100) / 100;
@@ -206,20 +206,32 @@ export function accountantRoutes(pool, reports, ledger) {
     const unkeyed = bank.filter(t => checkNumber(t.description)).length;
     const now = new Date(), cur = String(now.getFullYear());
     const lastMonth = year < cur ? 12 : year === cur ? now.getMonth() : 0; // this month's statement isn't out yet
-    const accounts = accts.map(a => {
+    // Statements filed under a date instead of an account ("1/2025", "3/2025") are really one
+    // account's months: check them together, and say they need a real account name.
+    const dated = accts.filter(a => unclearAccount(a.account));
+    const named = accts.filter(a => !unclearAccount(a.account));
+    const pooled = dated.length ? [...named, { account: dated.length === 1 ? dated[0].account : 'Statements named by date',
+      months: [...new Set(dated.flatMap(a => a.months))], n: dated.reduce((s, a) => s + a.n, 0), dated: dated.map(a => a.account) }] : named;
+    const accounts = pooled.map(a => {
       const have = new Set(a.months);
       const first = Math.min(...a.months);
       const missing = [];
-      for (let m = first; m <= lastMonth; m++) if (!have.has(m)) missing.push(m);
-      return { account: a.account, count: a.n, months: a.months.sort((x, y) => x - y), missing };
+      // Date-named statements belong to some account: only a month no account has is missing.
+      const any = new Set(accts.flatMap(x => x.months));
+      for (let m = first; m <= lastMonth; m++) if (!have.has(m) && (!a.dated || !any.has(m))) missing.push(m);
+      return { account: a.account, count: a.n, months: a.months.sort((x, y) => x - y), missing, dated: a.dated || null };
     });
     const open = invs.filter(i => i.total - i.paid > 0.004);
     const items = [
       { key: 'uncategorized', ok: !unc.n, title: unc.n ? `${unc.n} transaction${unc.n === 1 ? ' still needs' : 's still need'} sorting` : 'Every transaction has a category',
         detail: unc.n ? `${usd(unc.total)} in total: uncategorized items, unnamed checks and payments, and large items. They count as expenses but aren't on a tax line yet.` : '', link: '#overview' },
-      { key: 'statements', ok: accounts.every(a => !a.missing.length) && accounts.length > 0,
-        title: !accounts.length ? 'No statements for this year yet' : accounts.some(a => a.missing.length) ? 'Some months are missing a statement' : 'Every account has every month',
-        detail: accounts.filter(a => a.missing.length).map(a => `${a.account}: no transactions in ${a.missing.map(m => MON[m - 1]).join(', ')}`).join('. '), link: '#overview' },
+      { key: 'statements', ok: accounts.every(a => !a.missing.length) && accounts.length > 0 && !dated.length,
+        title: !accounts.length ? 'No statements for this year yet' : accounts.some(a => a.missing.length) ? 'Some months are missing a statement'
+          : dated.length ? 'Statements filed under a date instead of an account' : 'Every account has every month',
+        detail: [
+          ...accounts.map(a => `${a.dated ? `Statements named by date (${a.dated.join(', ')})` : a.account}: ${a.months.length ? `has ${a.months.map(m => MON[m - 1]).join(', ')}` : 'nothing'}${a.missing.length ? `; missing ${a.missing.map(m => MON[m - 1]).join(', ')}` : '; nothing missing'}`),
+          dated.length ? `${dated.map(a => a.account).join(', ')} ${dated.length === 1 ? 'is a statement' : 'are statements'} saved under a date, not an account. Click Fix and put ${dated.length === 1 ? 'it' : 'them'} in the right account; then this check shows what is really missing` : '',
+        ].filter(Boolean).join('. '), link: dated.length ? '#overview/accounts' : '#overview/months' },
       { key: 'checks', ok: !unkeyed, title: unkeyed ? `${unkeyed} check${unkeyed === 1 ? '' : 's'} on bank statements with no payee` : 'Every check has a payee',
         detail: unkeyed ? 'The bank only shows the check number. Key in who it was written to so it lands in the right category and on the 1099 list.' : '', link: '#checks' },
       { key: 'outstanding', ok: !outst.n, info: true, title: outst.n ? `${outst.n} check${outst.n === 1 ? '' : 's'} written but not cashed by Dec 31` : 'No uncashed checks',

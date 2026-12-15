@@ -117,6 +117,15 @@ function renderSuspect() {
           r.added.length || r.removed.length ? [undo] : [], 30000);
       } catch (e) { toast(e.message); }
     },
+    renameAll: async (froms, to) => {
+      if (!confirm(`Put all ${froms.length} statements (${froms.join(', ')}) in “${to}”?`)) return;
+      let moved = 0;
+      try {
+        for (const from of froms) moved += (await api(B('/accounts/rename'), { json: { from, to } })).moved;
+        await load();
+        toast(`Moved ${moved} line${moved === 1 ? '' : 's'} to ${to}. Month by month now shows which months ${to} has and which are missing.`);
+      } catch (e) { toast(e.message); await load(); }
+    },
     rename: async (from, to) => {
       if (!confirm(`Move every line in “${from}” to “${to}”?`)) return;
       try {
@@ -720,7 +729,12 @@ function route() {
   }
   $('#noBooks').hidden = true;
   if (ctx.book) yearend.updateTab();
-  if (view === 'overview') { render(); return; }
+  if (view === 'overview') {
+    render();
+    const spot = { accounts: '#suspect', months: '#monthsec' }[sub];
+    if (spot) setTimeout(() => { const el = $(spot); if (el && !el.hidden) { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 2000); } }, 300);
+    return;
+  }
   const target = $(`#${view}View`);
   VIEWS[view].show(target, { view, sub, refreshMe, reload: load, data: () => S.data }).catch(e => { target.innerHTML = `<p class="err">${esc(e.message)}</p>`; });
 }
