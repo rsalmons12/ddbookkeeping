@@ -526,3 +526,8 @@ table.owneritems td:nth-child(2){width:150px}
 table.owneritems td:nth-child(3){width:170px}
 .ofiles{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}
 .ofile{display:inline-flex;gap:2px;align-items:center;font-size:13px}
+/* 1099 list: what each form needs */
+.t99info td{padding:4px 8px 12px;border-top:0}
+.t99fields{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.t99fields input{min-width:0;flex:1 1 160px} .t99fields input.tin4{flex:0 0 80px} .t99fields select{flex:0 0 auto}
+.t99fields .ok{color:#2e7d32;font-weight:600} .t99fields .todo{color:var(--mute);font-weight:600}

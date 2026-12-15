@@ -451,6 +451,23 @@ test('1099s and the year-end package', { skip }, async () => {
   await a(`${B}/vendors`, { json: { key: r.vendors.find(v => /smith/.test(v.key)).key, status: 'exempt' } });
   r = (await a(`${B}/reports/1099?year=2026`)).data;
   assert.deepEqual([r.needCount, r.missingW9], [1, 0]);
+
+  // The printable 1099s: address and only the last 4 of the tax ID are kept
+  assert.equal((await a(`${B}/vendors`, { json: { key: 'joe electric', address: '12 Main St\nBoston, MA 02101', tin: '123-45-6789', tin_kind: 'ssn' } })).status, 200);
+  assert.equal((await a(`${B}/vendors`, { json: { key: 'joe electric', tin: '12' } })).status, 400);
+  const joe2 = (await a(`${B}/reports/1099?year=2026`)).data.vendors.find(v => v.key === 'joe electric');
+  assert.deepEqual([joe2.address, joe2.tin4, joe2.tinKind], ['12 Main St\nBoston, MA 02101', '6789', 'ssn']);
+  const page = await a(`${B}/reports/1099/forms?year=2026`);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-type'), /html/);
+  assert.match(page.data, /Form 1099-NEC/);
+  assert.match(page.data, /Joe Electric/i);
+  assert.match(page.data, /\*\*\*-\*\*-6789/);
+  assert.match(page.data, /\$ 2,400\.00/);
+  assert.match(page.data, /Monday, February 1, 2027/);
+  assert.ok(!/123-?45/.test(page.data), 'the full tax ID is never shown or kept');
+  assert.match(page.data, /EIN \(CPA review tab/, 'the missing payer EIN is flagged');
+  assert.ok(!/Joe Electric/i.test((await a(`${B}/reports/1099/forms?year=2026&key=nobody`)).data.split('class="forms"')[1]), 'one person only');
   assert.equal(r.vendors.find(v => v.key === 'joe electric').w9, true);
 
   // Keying in the check moves it onto a payee

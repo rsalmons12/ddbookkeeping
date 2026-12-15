@@ -48,7 +48,7 @@ export async function show(el, opts = {}) {
       <div id="wo"></div>
     </div>
     <div class="panel" id="sec-1099">
-      <div class="ph"><h2>1099s for contractors</h2><span class="dl"><a class="btn ghost" id="t99xlsx">Excel</a><a class="btn ghost" id="t99csv">CSV</a></span></div>
+      <div class="ph"><h2>1099s for contractors</h2><span class="dl"><a class="btn primary" id="t99print" target="_blank" rel="noopener">Print 1099s</a><a class="btn ghost" id="t99xlsx">Excel</a><a class="btn ghost" id="t99csv">CSV</a></span></div>
       <div id="t99"></div>
     </div>`;
   const sync = () => {
@@ -57,6 +57,7 @@ export async function show(el, opts = {}) {
     $('#taxcsv', el).href = B(`/reports/tax?year=${st.year}&format=csv`);
     $('#pnlxlsx', el).href = B(`/reports/pnl?from=${st.from}&to=${st.to}&by=${st.by}&format=xlsx`);
     $('#taxxlsx', el).href = B(`/reports/tax?year=${st.year}&format=xlsx`);
+    $('#t99print', el).href = B(`/reports/1099/forms?year=${st.year}`);
     $('#t99xlsx', el).href = B(`/reports/1099?year=${st.year}&format=xlsx`);
     $('#t99csv', el).href = B(`/reports/1099?year=${st.year}&format=csv`);
     $('#woxlsx', el).href = B(`/reports/writeoffs?year=${st.year}&format=xlsx`);
@@ -192,8 +193,24 @@ async function wo(el) {
 async function t99(el) {
   const r = await api(B(`/reports/1099?year=${st.year}`));
   const edit = can('write');
+  // What the form itself needs: their mailing address and the last 4 of their tax ID (from the W-9).
+  const info = v => {
+    const [street = '', ...rest] = v.address.split('\n');
+    const done = street && rest.length && /^\d{4}$/.test(v.tin4);
+    return `<tr class="t99info" data-key="${esc(v.key)}"><td colspan="8">
+      ${edit ? `<div class="t99fields"><span class="${done ? 'ok' : 'todo'}">${done ? '✓ Ready for the form' : 'For the form:'}</span>
+        <input data-street placeholder="Street address" value="${esc(street)}" aria-label="Street address">
+        <input data-city placeholder="City, state ZIP" value="${esc(rest.join(', '))}" aria-label="City, state ZIP">
+        <select data-kind aria-label="Tax ID type"><option value="ssn"${v.tinKind !== 'ein' ? ' selected' : ''}>SSN</option><option value="ein"${v.tinKind === 'ein' ? ' selected' : ''}>EIN</option></select>
+        <input data-tin inputmode="numeric" maxlength="4" placeholder="Last 4" value="${esc(v.tin4)}" aria-label="Last 4 digits of their tax ID" class="tin4">
+        <button class="btn ghost" data-saveinfo>Save</button>
+        <a class="notebtn" href="${B(`/reports/1099/forms?year=${st.year}&key=${encodeURIComponent(v.key)}`)}" target="_blank" rel="noopener">print theirs</a></div>`
+      : `<span class="hint">${esc(v.address.replace(/\n/g, ', ')) || 'No address yet'} · tax ID ${v.tin4 ? `ending ${esc(v.tin4)}` : 'not entered'}</span>`}
+    </td></tr>`;
+  };
   const limit = `$${r.threshold.toLocaleString()}`;
   $('#t99', el).innerHTML = `
+    <p class="hint"><b>Print 1099s</b> fills in each person's copy from these totals. Add their mailing address and the last 4 digits of their tax ID from their W-9 below. Only the last 4 are kept: the full number goes into the IRS's e-file site when you file.</p>
     <p class="hint">Everyone you paid by check, Zelle, Cash App, Venmo or PayPal is listed, plus contractors, lawyers, repair companies and landlords however you paid them.
       Anyone paid ${limit} or more in ${r.year} needs a 1099 by January 31; get a W-9 from each before you pay. Payroll, taxes, utilities, insurance and card payments never need one.
       Card payments don't count toward the total (the card company reports them). Cash App, Venmo and PayPal do, but if you paid through the app's business option the app reports it instead: ask your CPA.
@@ -213,11 +230,15 @@ async function t99(el) {
             <option value="track"${v.status === 'track' ? ' selected' : ''}>Count all their payments</option></select>` : esc({ auto: 'Ledger decides', exempt: 'Not needed', track: 'Count all payments' }[v.status])}</td>
         <td>${v.w9file ? `<a href="${B(`/attachments/${v.w9file}/file`)}" target="_blank" rel="noopener">W-9 on file</a>` : edit ? `<label class="w9"><input type="checkbox" data-w9${v.w9 ? ' checked' : ''}> Received</label>` : v.w9 ? 'Received' : '<span class="hint">No</span>'}
           ${edit ? `<button class="notebtn" data-w9up>${v.w9file ? 'replace' : 'attach W-9'}</button>` : ''}</td>
-      </tr>`).join('') || `<tr><td colspan="8" class="hint">No checks, Zelle or app payments, and no payments to contractors, lawyers, repair companies or landlords in ${r.year}.</td></tr>`}</tbody>
+      </tr>${v.needs ? info(v) : ''}`).join('') || `<tr><td colspan="8" class="hint">No checks, Zelle or app payments, and no payments to contractors, lawyers, repair companies or landlords in ${r.year}.</td></tr>`}</tbody>
     </table></div>`;
   const save = async (tr, body) => {
     try { await api(B('/vendors'), { json: { key: tr.dataset.key, ...body } }); await t99(el); } catch (e) { toast(e.message); }
   };
+  $$('#t99 [data-saveinfo]', el).forEach(b => b.onclick = () => {
+    const tr = b.closest('tr'), v = sel => $(sel, tr).value.trim();
+    save(tr, { address: [v('[data-street]'), v('[data-city]')].filter(Boolean).join('\n'), tin: v('[data-tin]'), tin_kind: v('[data-kind]') });
+  });
   $$('#t99 [data-status]', el).forEach(s => s.onchange = () => save(s.closest('tr'), { status: s.value }));
   $$('#t99 [data-w9]', el).forEach(c => c.onchange = () => save(c.closest('tr'), { w9: c.checked }));
   // Attach the W-9 file itself; it goes in the CPA package.

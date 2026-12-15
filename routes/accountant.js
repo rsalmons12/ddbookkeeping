@@ -12,6 +12,7 @@ import { can } from '../lib/access.js';
 import { invoiceStatus } from './invoices.js';
 import { writeOff, WRITEOFF_LABELS, OPEN } from '../lib/writeoff.js';
 import { aiEnabled, decideWriteOffs, categorizeWithClaude } from '../lib/ai.js';
+import { render1099Page } from '../lib/forms1099.js';
 import { LARGE_CAT, unclearAccount } from '../lib/categorize.js';
 
 const B = '/api/b/:bookId';
@@ -55,7 +56,7 @@ export function accountantRoutes(pool, reports, ledger) {
     const [rows, settings, moves] = await Promise.all([
       all(`SELECT account, description, payee, check_no, category, -amount::float AS paid FROM transactions
         WHERE book_id = $1 AND date BETWEEN $2 AND $3 AND amount < 0 AND NOT voided`, [bookId, `${year}-01-01`, `${year}-12-31`]),
-      all(`SELECT v.key, v.status, v.w9, v.name, (SELECT MAX(a.id) FROM attachments a WHERE a.book_id = v.book_id AND a.vendor_key = v.key) AS w9file
+      all(`SELECT v.key, v.status, v.w9, v.name, v.address, v.tin_last4, v.tin_kind, (SELECT MAX(a.id) FROM attachments a WHERE a.book_id = v.book_id AND a.vendor_key = v.key) AS w9file
         FROM vendors v WHERE v.book_id = $1`, [bookId]),
       all("SELECT name FROM categories WHERE book_id = $1 AND kind = 'transfer'", [bookId]),
     ]);
@@ -93,7 +94,8 @@ export function accountantRoutes(pool, reports, ledger) {
       const over = nec >= limit || g.misc >= limit;
       const forms = [nec >= limit && '1099-NEC', g.misc >= limit && '1099-MISC'].filter(Boolean);
       return { key: g.key, name: g.name, nec: g.nec, misc: g.misc, app: g.app, card: g.card, total: r2(nec + g.misc), count: g.count, categories: [...g.categories],
-        methods: [...g.methods], status: s.status, w9: s.w9, w9file: s.w9file || null, needs: over && s.status !== 'exempt', forms };
+        methods: [...g.methods], status: s.status, w9: s.w9, w9file: s.w9file || null, needs: over && s.status !== 'exempt', forms,
+        address: s.address || '', tin4: s.tin_last4 || '', tinKind: s.tin_kind || '' };
     }).sort((a, b) => b.needs - a.needs || b.total - a.total);
     return { year, threshold: limit, vendors, unnamedChecks: unnamed,
       needCount: vendors.filter(v => v.needs).length, missingW9: vendors.filter(v => v.needs && !v.w9).length };
@@ -108,6 +110,13 @@ export function accountantRoutes(pool, reports, ledger) {
     if (req.query.format === 'csv') return sendCSV(res, `${req.book.name} 1099 vendors ${rep.year}.csv`, cols.map(c => c[0]), rows.map(v => cols.map(([, k]) => (typeof v[k] === 'number' && k !== 'count' ? v[k].toFixed(2) : v[k]))));
     if (req.query.format === 'xlsx') return sendXLSX(res, `${req.book.name} 1099 vendors ${rep.year}.xlsx`, [sheet1099(rep, rows, cols)]);
     res.json(rep);
+  });
+
+  // The recipients' copies, ready to print, and a sheet for e-filing with the IRS.
+  r.get(`${B}/reports/1099/forms`, async (req, res) => {
+    const rep = await vendors1099(req.book.id, yearOf(req.query.year));
+    const [book] = await all('SELECT name, legal_name, address, phone, profile FROM books WHERE id = $1', [req.book.id]);
+    res.set('Cache-Control', 'no-store').type('html').send(render1099Page({ book, profile: cleanProfile(book.profile || {}), rep, only: req.query.key ? String(req.query.key) : '' }));
   });
 
   const sheet1099 = (rep, rows, cols) => ({ name: `1099s ${rep.year}`, rows,
@@ -159,6 +168,17 @@ export function accountantRoutes(pool, reports, ledger) {
     await pool.query(`INSERT INTO vendors (book_id, key, status, w9) VALUES ($1, $2, COALESCE($3, 'auto'), COALESCE($4, false))
       ON CONFLICT (book_id, key) DO UPDATE SET status = COALESCE($3, vendors.status), w9 = COALESCE($4, vendors.w9), updated_at = now()`,
     [req.book.id, key, status, w9]);
+    // For the 1099 itself: mailing address, and only the last 4 digits of their tax ID.
+    const b = req.body || {};
+    if (b.address !== undefined || b.tin !== undefined || b.tin_kind !== undefined) {
+      const address = b.address === undefined ? null : String(b.address).replace(/\r/g, '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, 4).join('\n').slice(0, 300);
+      const digits = b.tin === undefined ? null : String(b.tin).replace(/\D/g, '');
+      if (digits && digits.length < 4) return res.status(400).json({ error: 'Type at least the last 4 digits of their tax ID.' });
+      const kind = ['ssn', 'ein'].includes(b.tin_kind) ? b.tin_kind : null;
+      await pool.query(`UPDATE vendors SET address = COALESCE($3, address), tin_last4 = CASE WHEN $4::text IS NULL THEN tin_last4 ELSE NULLIF($4, '') END,
+        tin_kind = COALESCE($5, tin_kind), updated_at = now() WHERE book_id = $1 AND key = $2`,
+        [req.book.id, key, address, digits === null ? null : digits.slice(-4), kind]);
+    }
     res.json({ ok: true });
   });
 
