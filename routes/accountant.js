@@ -5,7 +5,7 @@ import multer from 'multer';
 import { sendXLSX, buildXLSX } from '../lib/table.js';
 import { zipStream, safeName } from '../lib/zip.js';
 import { need } from '../lib/access.js';
-import { checkNumber, sendCSV } from './ledger.js';
+import { checkNumber, sendCSV, fillStatementInfo } from './ledger.js';
 import { invoiceStatus } from './invoices.js';
 import { writeOff, WRITEOFF_LABELS, OPEN } from '../lib/writeoff.js';
 import { aiEnabled, decideWriteOffs, categorizeWithClaude } from '../lib/ai.js';
@@ -184,6 +184,7 @@ export function accountantRoutes(pool, reports, ledger) {
   // What still needs doing before the books go to the accountant.
   async function readiness(bookId, year, kind = 'business') {
     const from = `${year}-01-01`, to = `${year}-12-31`;
+    await fillStatementInfo(pool, bookId).catch(e => console.error('statement info', e));
     const [counts] = await all(`SELECT COUNT(*)::int n FROM transactions WHERE book_id = $1 AND date BETWEEN $2 AND $3 AND NOT voided`, [bookId, from, to]);
     const wo = kind === 'personal' ? { open: 0, check: [] } : await writeOffs({ id: bookId, kind }, year);
     const [[unc], [outst], bank, [noRcpt], accts, invs, v] = await Promise.all([
@@ -208,29 +209,54 @@ export function accountantRoutes(pool, reports, ledger) {
     const lastMonth = year < cur ? 12 : year === cur ? now.getMonth() : 0; // this month's statement isn't out yet
     // Statements filed under a date instead of an account ("1/2025", "3/2025") are really one
     // account's months: check them together, and say they need a real account name.
-    const dated = accts.filter(a => unclearAccount(a.account));
-    const named = accts.filter(a => !unclearAccount(a.account));
-    const pooled = dated.length ? [...named, { account: dated.length === 1 ? dated[0].account : 'Statements named by date',
-      months: [...new Set(dated.flatMap(a => a.months))], n: dated.reduce((s, a) => s + a.n, 0), dated: dated.map(a => a.account) }] : named;
-    const accounts = pooled.map(a => {
-      const have = new Set(a.months);
-      const first = Math.min(...a.months);
+    // Which months each account has, going by the statements themselves: the period printed on
+    // each statement counts (even a month with no transactions), and statements that show the
+    // same account number are one account, whatever they're called.
+    const stmts = await all(`SELECT account, period_from::text AS pf, period_to::text AS pt, acct_last4 FROM imports WHERE book_id = $1`, [bookId]);
+    const last4Of = {};
+    for (const s of stmts) if (s.acct_last4) (last4Of[s.account] ??= new Set()).add(s.acct_last4);
+    const keyOfAcct = a => last4Of[a]?.size === 1 ? `L${[...last4Of[a]][0]}` : unclearAccount(a) ? 'DATED' : `A${a}`;
+    const groups = new Map();
+    const group = a => {
+      const k = keyOfAcct(a);
+      if (!groups.has(k)) groups.set(k, { key: k, names: new Set(), months: new Set(), byPeriod: new Set(), n: 0, last4: k.startsWith('L') ? k.slice(1) : null });
+      const g = groups.get(k); g.names.add(a); return g;
+    };
+    for (const a of accts) { const g = group(a.account); a.months.forEach(m => g.months.add(m)); g.n += a.n; }
+    for (const s of stmts) {
+      if (!s.pf || !s.pt || s.pt < from || s.pf > to) continue;
+      const g = group(s.account);
+      const [y1, m1] = s.pf.split('-').map(Number), [y2, m2] = s.pt.split('-').map(Number);
+      for (let y = y1, m = m1; y < y2 || (y === y2 && m <= m2); m === 12 ? (y++, m = 1) : m++)
+        if (String(y) === String(year)) { g.months.add(m); g.byPeriod.add(m); }
+    }
+    const anyMonth = new Set([...groups.values()].flatMap(g => [...g.months]));
+    const accounts = [...groups.values()].filter(g => g.months.size).map(g => {
+      const names = [...g.names], real = names.filter(a => !unclearAccount(a) && a !== 'Bank account');
+      const dated = names.filter(a => unclearAccount(a));
+      const months = [...g.months].sort((x, y) => x - y);
       const missing = [];
-      // Date-named statements belong to some account: only a month no account has is missing.
-      const any = new Set(accts.flatMap(x => x.months));
-      for (let m = first; m <= lastMonth; m++) if (!have.has(m) && (!a.dated || !any.has(m))) missing.push(m);
-      return { account: a.account, count: a.n, months: a.months.sort((x, y) => x - y), missing, dated: a.dated || null };
+      // Statements with no account number and only a date for a name could belong to any account.
+      for (let m = months[0]; m <= lastMonth; m++) if (!g.months.has(m) && (g.key !== 'DATED' || !anyMonth.has(m))) missing.push(m);
+      const account = real.length ? real.join(' + ') : g.last4 ? `Account ending ${g.last4}` : 'Statements named by date';
+      return { account, count: g.n, months, missing, dated: dated.length ? dated : null, last4: g.last4, byPeriod: g.byPeriod.size > 0 };
     });
+    const dated = accounts.filter(a => a.dated);
+    // "Jan–Jun, Aug" rather than a long list.
+    const span = ms => { const out = []; for (let i = 0; i < ms.length; i++) { let j = i; while (j + 1 < ms.length && ms[j + 1] === ms[j] + 1) j++; out.push(j - i >= 2 ? `${MON[ms[i] - 1]}–${MON[ms[j] - 1]}` : ms.slice(i, j + 1).map(m => MON[m - 1]).join(', ')); i = j; } return out.join(', '); };
     const open = invs.filter(i => i.total - i.paid > 0.004);
     const items = [
       { key: 'uncategorized', ok: !unc.n, title: unc.n ? `${unc.n} transaction${unc.n === 1 ? ' still needs' : 's still need'} sorting` : 'Every transaction has a category',
         detail: unc.n ? `${usd(unc.total)} in total: uncategorized items, unnamed checks and payments, and large items. They count as expenses but aren't on a tax line yet.` : '', link: '#overview' },
       { key: 'statements', ok: accounts.every(a => !a.missing.length) && accounts.length > 0 && !dated.length,
-        title: !accounts.length ? 'No statements for this year yet' : accounts.some(a => a.missing.length) ? 'Some months are missing a statement'
-          : dated.length ? 'Statements filed under a date instead of an account' : 'Every account has every month',
+        title: !accounts.length ? 'No statements for this year yet'
+          : accounts.some(a => a.missing.length) ? `Missing: ${accounts.filter(a => a.missing.length).map(a => `${span(a.missing)} ${year}${accounts.length > 1 ? ` (${a.account})` : ''}`).join('; ')}`
+          : dated.length ? 'Every month is here; some statements need an account name' : 'Every account has every month',
         detail: [
-          ...accounts.map(a => `${a.dated ? `Statements named by date (${a.dated.join(', ')})` : a.account}: ${a.months.length ? `has ${a.months.map(m => MON[m - 1]).join(', ')}` : 'nothing'}${a.missing.length ? `; missing ${a.missing.map(m => MON[m - 1]).join(', ')}` : '; nothing missing'}`),
-          dated.length ? `${dated.map(a => a.account).join(', ')} ${dated.length === 1 ? 'is a statement' : 'are statements'} saved under a date, not an account. Click Fix and put ${dated.length === 1 ? 'it' : 'them'} in the right account; then this check shows what is really missing` : '',
+          ...accounts.map(a => `${a.account}${a.dated ? ` (statements saved as ${a.dated.join(', ')})` : ''}: has ${span(a.months)}${a.missing.length ? `; missing ${span(a.missing)}` : '; nothing missing'}`),
+          accounts.some(a => a.byPeriod) ? 'Months come from the period printed on each statement and the dates of its transactions' : '',
+          dated.some(a => a.last4) ? `The statements saved under a date show account number ending ${[...new Set(dated.filter(a => a.last4).map(a => a.last4))].join(', ')}: click Fix to put them under that account's name` : '',
+          dated.some(a => !a.last4) ? `${dated.filter(a => !a.last4).flatMap(a => a.dated).join(', ')}: no account number could be read, so they're counted together. Click Fix to say which account they are` : '',
         ].filter(Boolean).join('. '), link: dated.length ? '#overview/accounts' : '#overview/months' },
       { key: 'checks', ok: !unkeyed, title: unkeyed ? `${unkeyed} check${unkeyed === 1 ? '' : 's'} on bank statements with no payee` : 'Every check has a payee',
         detail: unkeyed ? 'The bank only shows the check number. Key in who it was written to so it lands in the right category and on the 1099 list.' : '', link: '#checks' },

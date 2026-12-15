@@ -43,6 +43,12 @@ export function render(el, { transactions, imports = [], canWrite, show, remove,
   const per = {};
   for (const t of transactions) per[t.account] = (per[t.account] || 0) + 1;
   const vague = Object.keys(per).filter(unclear);
+  // The account number the statements show, and an account already using it.
+  const last4 = {}, named4 = {};
+  for (const i of imports) if (i.acct_last4) { (last4[i.account] ??= new Set()).add(i.acct_last4); if (!unclear(i.account)) named4[i.acct_last4] ??= i.account; }
+  const shown = a => last4[a]?.size === 1 ? [...last4[a]][0] : null;
+  const target = a => shown(a) ? named4[shown(a)] || `Account ending ${shown(a)}` : null;
+  const allSame = vague.length > 1 && vague.every(a => target(a) && target(a) === target(vague[0]));
   const good = Object.keys(per).filter(a => !unclear(a)).sort((a, b) => per[b] - per[a]);
   if (!junk.length && !dups.length && !off.length && !vague.length) { el.hidden = true; return; }
   const j = sums(junk), d = sums(dups);
@@ -63,11 +69,11 @@ export function render(el, { transactions, imports = [], canWrite, show, remove,
       (${vague.map(a => `“${esc(a)}”`).join(', ')}). Ledger treats each as a separate bank account, so it reports months as missing when they aren’t.
       Say which account ${vague.length === 1 ? 'it is' : 'they are'}, and Ledger moves the lines there (lines already in that account aren’t doubled).</p>
       ${canWrite && vague.length > 1 ? `<div class="renames allren"><label class="ren"><span><b>All ${vague.length} into one account</b> <small>${vague.reduce((s, a) => s + per[a], 0)} lines</small></span>
-        <input list="goodaccts" id="renall" placeholder="e.g. Business Checking" value="${esc(good[0] || '')}"><button class="btn sm" id="renallbtn">Move all</button></label></div>
+        <input list="goodaccts" id="renall" placeholder="e.g. Business Checking" value="${esc(allSame ? target(vague[0]) : good[0] || '')}"><button class="btn sm" id="renallbtn">Move all</button></label></div>
         <p class="hint">Or one at a time, if they’re from different accounts:</p>` : ''}
       ${canWrite ? `<datalist id="goodaccts">${good.map(a => `<option value="${esc(a)}">`).join('')}</datalist>
-      <div class="renames">${vague.map((a, i) => `<label class="ren"><span>“${esc(a)}” <small>${per[a]} line${per[a] === 1 ? '' : 's'}</small></span>
-        <input list="goodaccts" data-from="${i}" placeholder="e.g. Business Checking" value="${esc(good[0] || '')}"><button class="btn sm" data-ren="${i}">Move</button></label>`).join('')}</div>` : ''}</div>` : ''}
+      <div class="renames">${vague.map((a, i) => `<label class="ren"><span>“${esc(a)}” <small>${per[a]} line${per[a] === 1 ? '' : 's'}${shown(a) ? ` · the statement shows account ending ${esc(shown(a))}` : ''}</small></span>
+        <input list="goodaccts" data-from="${i}" placeholder="e.g. Business Checking" value="${esc(target(a) || good[0] || '')}"><button class="btn sm" data-ren="${i}">Move</button></label>`).join('')}</div>` : ''}</div>` : ''}
     ${junk.length || dups.length ? `<p class="hint">Removing can be undone.</p>` : ''}
   </div>`;
   const pick = k => (k === 'junk' ? junk : dups);

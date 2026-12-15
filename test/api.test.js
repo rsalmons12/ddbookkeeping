@@ -457,7 +457,7 @@ test('1099s and the year-end package', { skip }, async () => {
   const item = k => ready.items.find(i => i.key === k);
   assert.equal(item('uncategorized').ok, true);
   assert.equal(item('1099').ok, false, 'Handy Andy has no W-9');
-  assert.match(item('statements').title, /missing/);
+  assert.match(item('statements').title, /^Missing: Jun–Nov 2026/);
   assert.equal(ready.ready, false);
 
   const pkg = await a(`${B}/reports/year-end?year=2026&format=xlsx`);

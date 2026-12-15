@@ -546,7 +546,7 @@ function showImport(redraw) {
         ${withCat.length ? `<div class="hint">${matched.length} of ${withCat.length} rows use the file's own category.${unknown.length ? ` Not one of your categories, so Ledger sorts these itself: ${unknown.slice(0, 6).map(esc).join(', ')}${unknown.length > 6 ? '…' : ''}.` : ''}</div>` : ''}
         <table>${rows.slice(0, 5).map(r => `<tr><td>${esc(r.date)}</td><td>${esc(r.description)}${r.matched ? ` <small class="hint">→ ${esc(r.matched)}</small>` : ''}</td><td>${fmt(r.amount)}</td></tr>`).join('')}</table>
         <div class="hint">${fmt0(out)} going out across this file. ${balTag(f.check)}</div>${f.check && !f.check.ok ? balTag(f.check, true).replace(/^<span[^>]*>[^<]*<\/span>/, '') : ''}`;
-      const head = `${esc(f.name)}${many && f.check && !f.check.ok ? ' <b class="errtag">doesn\'t add up</b>' : ''} <span>${f.method ? esc(f.method) + ' · ' : ''}${rows.length} transactions${dates.length ? ` · ${dates[0]} to ${dates[dates.length - 1]}` : ''}</span>`;
+      const head = `${esc(f.name)}${many && f.check && !f.check.ok ? ' <b class="errtag">doesn\'t add up</b>' : ''} <span>${f.method ? esc(f.method) + ' · ' : ''}${f.quiet ? `no activity ${esc(f.info.from)} to ${esc(f.info.to)}: kept so that month counts as covered` : `${rows.length} transactions`}${dates.length ? ` · ${dates[0]} to ${dates[dates.length - 1]}` : ''}</span>`;
       // Many files: one line each, opened on click, so the dialog stays short.
       if (many) return `<details class="ifile" data-i="${i}"${f.error || !f.rows.length || f.open ? ' open' : ''}><summary class="h">${head}${f.error ? ' <b class="errtag">can\'t read</b>' : ''}</summary>${body}${f.columns ? mappingHTML(f) : ''}</details>`;
       return `<div class="ifile" data-i="${i}">
@@ -573,10 +573,10 @@ function showImport(redraw) {
 
 $('#importdlg').addEventListener('close', async () => {
   if ($('#importdlg').returnValue !== 'ok') return;
-  const files = pending.filter(f => !f.error && f.rows.length).map(({ file, columns, sample, map, start, open, ...f }) => f);
+  const files = pending.filter(f => !f.error && (f.rows.length || f.quiet)).map(({ file, columns, sample, map, start, open, ...f }) => f);
   // The original files are kept for the accountant's package.
-  const originals = pending.filter(f => !f.error && f.rows.length && f.file)
-    .map(f => ({ file: f.file, account: f.account, year: f.rows.map(x => x.date).sort().pop()?.slice(0, 4) }));
+  const originals = pending.filter(f => !f.error && (f.rows.length || f.quiet) && f.file)
+    .map(f => ({ file: f.file, account: f.account, year: f.rows.map(x => x.date).sort().pop()?.slice(0, 4) || f.info?.to?.slice(0, 4) }));
   pending = [];
   try {
     const r = await api(B('/import'), { json: { files } });
@@ -599,7 +599,7 @@ $('#importdlg').addEventListener('close', async () => {
 
 // Save the statement files themselves, one at a time, in the background.
 async function keepStatements(originals, summary) {
-  const done = new Set(summary.filter(s => s.added || s.skipped || s.cleared).map(s => s.name));
+  const done = new Set(summary.filter(s => s.added || s.skipped || s.cleared || s.importId).map(s => s.name));
   for (const o of originals.filter(o => done.has(o.file.name))) {
     const fd = new FormData();
     fd.append('account', o.account); fd.append('year', o.year || ''); fd.append('files', o.file);

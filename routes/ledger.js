@@ -5,8 +5,8 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { tx } from '../lib/db.js';
 import { need } from '../lib/access.js';
-import { categorizeFor, merchantKey, namesSomeone, paymentKey, normalize, notOwnCheck, resolveCategory, LARGE, LARGE_CAT, accountFromFile } from '../lib/categorize.js';
-import { parseCSVText, parseRows, parseOFX, parsePDFLines, xlsxToRows, pdfToLines, guessFlip, balanceCheck } from '../lib/parse.js';
+import { categorizeFor, merchantKey, namesSomeone, paymentKey, normalize, notOwnCheck, resolveCategory, LARGE, LARGE_CAT, accountFromFile, unclearAccount } from '../lib/categorize.js';
+import { parseCSVText, parseRows, parseOFX, parsePDFLines, xlsxToRows, pdfToLines, guessFlip, balanceCheck, statementInfo } from '../lib/parse.js';
 import { aiEnabled, extractFromPDF, categorizeWithClaude, decideWriteOffs } from '../lib/ai.js';
 import { sendXLSX } from '../lib/table.js';
 import { writeOff } from '../lib/writeoff.js';
@@ -14,6 +14,21 @@ import { writeOff } from '../lib/writeoff.js';
 const SOURCES = ['auto', 'rule', 'claude', 'manual', 'final'];
 
 // "CHECK 1042", "CHK #1042", "Check No. 1042" → "1042"
+// Read the period and account number of every kept PDF statement that hasn't been read for
+// them yet (statements uploaded before Ledger looked for them). Each is read once.
+export async function fillStatementInfo(pool, bookId) {
+  const { rows: todo } = await pool.query(`SELECT i.id, i.filename, i.account FROM imports i WHERE i.book_id = $1 AND NOT i.info_read ORDER BY i.id LIMIT 60`, [bookId]);
+  for (const imp of todo) {
+    let info = { from: null, to: null, last4: null };
+    if (/\.pdf$/i.test(imp.filename)) {
+      const { rows: [file] } = await pool.query('SELECT data FROM attachments WHERE book_id = $1 AND lower(statement_account) = lower($2) AND filename = $3 ORDER BY id DESC LIMIT 1', [bookId, imp.account, imp.filename]);
+      if (file) info = statementInfo(await pdfToLines(file.data).catch(() => []));
+    }
+    await pool.query('UPDATE imports SET period_from = COALESCE(period_from, $2), period_to = COALESCE(period_to, $3), acct_last4 = COALESCE(acct_last4, $4), info_read = true WHERE id = $1',
+      [imp.id, info.from, info.to, info.last4]);
+  }
+}
+
 export function checkNumber(description) {
   if (notOwnCheck(description)) return null; // a cashier's check, money order or returned item
   const m = String(description).match(/\b(?:check|chk|ck|cheque)\s*(?:no\.?|number|num|#)?\s*#?\s*0*(\d{1,10})\b/i);
@@ -146,6 +161,7 @@ export function ledgerRoutes(pool, loadBook) {
       categories(id),
       rulesFor(id),
       all(`SELECT i.id, i.filename, i.account, i.added, i.skipped, i.created_at, i.stated, i.read_net::float AS read_net,
+             i.period_from::text AS period_from, i.period_to::text AS period_to, i.acct_last4,
              COUNT(t.id)::int AS remaining, MIN(t.date) AS first, MAX(t.date) AS last, COALESCE(SUM(t.amount), 0)::float AS net
            FROM imports i LEFT JOIN transactions t ON t.import_id = i.id AND t.book_id = i.book_id
            WHERE i.book_id = $1 GROUP BY i.id ORDER BY i.id DESC`, [id]),
@@ -170,18 +186,27 @@ export function ledgerRoutes(pool, loadBook) {
     try { mapping = req.body?.mapping ? JSON.parse(req.body.mapping) : null; } catch { mapping = null; }
     const names = await categoryNames(req.book.id);
     const known = (await all('SELECT DISTINCT account FROM transactions WHERE book_id = $1', [req.book.id])).map(r => r.account);
+    // Accounts already in the books by the last 4 digits their statements show.
+    const byLast4 = new Map();
+    for (const x of await all(`SELECT account, acct_last4 FROM imports WHERE book_id = $1 AND acct_last4 IS NOT NULL ORDER BY id`, [req.book.id]))
+      if (!unclearAccount(x.account) && !byLast4.has(x.acct_last4)) byLast4.set(x.acct_last4, x.account);
     const results = [];
     for (const f of req.files || []) {
       const name = Buffer.from(f.originalname, 'latin1').toString('utf8');
       const ext = path.extname(name).toLowerCase();
       // Same account name as one already in the books, whatever its capitals.
       const guess = accountFromFile(path.basename(name, ext));
-      const account = known.find(k => k.toLowerCase() === guess.toLowerCase()) || guess;
+      let account = known.find(k => k.toLowerCase() === guess.toLowerCase()) || guess;
       try {
-        let parsed, method, table = null, pdfText = null;
+        let parsed, method, table = null, pdfText = null, info = null;
         if (ext === '.pdf' || f.mimetype === 'application/pdf') {
           ({ parsed, method } = await readPDF(f.buffer, name));
-          if (!parsed.rows.length) pdfText = await pdfToLines(f.buffer).catch(() => []);
+          const lines = await pdfToLines(f.buffer).catch(() => []);
+          if (!parsed.rows.length) pdfText = lines;
+          info = statementInfo(lines);
+          // The statement names its account: use the one already in the books, or "Account ending 1234".
+          if (info.last4 && (unclearAccount(account) || account === 'Bank account' || !known.some(k => k.toLowerCase() === account.toLowerCase())))
+            account = byLast4.get(info.last4) || (unclearAccount(account) || account === 'Bank account' ? `Account ending ${info.last4}` : account);
         } else if (ext === '.xls') {
           throw new Error('Old .xls files can’t be read. Open it in Excel and save as .xlsx or .csv.');
         } else if (ext === '.xlsx' || f.buffer.subarray(0, 2).toString() === 'PK') {
@@ -203,8 +228,10 @@ export function ledgerRoutes(pool, loadBook) {
         }
         const rows = parsed.rows.filter(x => x.date && Number.isFinite(x.amount) && x.amount !== 0);
         const net = rows.reduce((a, x) => a + x.amount, 0);
-        results.push({ name, account, method, rows, stated: parsed.stated || null, check: balanceCheck(parsed.stated, net), flip: guessFlip(rows, parsed.hasDebitCredit), columns, sample, map, start, rowCount: table ? table.length : null,
-          error: rows.length ? null : table ? 'Ledger couldn’t tell which columns are the date and amount. Pick them below.'
+        // A statement for a month with no activity: nothing to add, but its month is covered.
+        const quiet = !rows.length && !!info?.from && (!parsed?.stated || Math.abs(parsed.stated.end - parsed.stated.begin) < 0.005);
+        results.push({ name, account, info, quiet, method, rows, stated: parsed.stated || null, check: balanceCheck(parsed.stated, net), flip: guessFlip(rows, parsed.hasDebitCredit), columns, sample, map, start, rowCount: table ? table.length : null,
+          error: rows.length || quiet ? null : table ? 'Ledger couldn’t tell which columns are the date and amount. Pick them below.'
             : pdfText && pdfText.join('').replace(/\s/g, '').length < 200
               ? `This PDF is a picture (a scan), with no text in it. ${aiEnabled() ? 'Claude couldn’t read it either: try a clearer copy, or download the statement from your bank’s website again.' : 'Ledger needs Claude to read scanned statements: connect Claude on Render (ANTHROPIC_API_KEY), or download a CSV or a new PDF from your bank’s website.'}`
               : pdfText ? `Ledger couldn’t find the transactions in this statement’s layout.${aiEnabled() ? '' : ' Connecting Claude on Render (ANTHROPIC_API_KEY) fixes this for any layout; or download a CSV from your bank’s website.'}` : 'No transactions found in this file.',
@@ -295,9 +322,14 @@ export function ledgerRoutes(pool, loadBook) {
         const { added, total, cleared, locked } = await insertRows(c, bookId, imp.id, account, rows, rules, names);
         const stated = f.stated && Number.isFinite(+f.stated.begin) && Number.isFinite(+f.stated.end) ? { begin: +f.stated.begin, end: +f.stated.end } : null;
         const readNet = Math.round(rows.reduce((a, x) => a + (Number(x.amount) || 0), 0) * 100) / 100;
-        if (added || cleared) await c.query('UPDATE imports SET added = $1, skipped = $2, stated = $4, read_net = $5 WHERE id = $3', [added, total - added, imp.id, stated, readNet]);
+        const okDate = d => (/^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) ? d : null);
+        const info = f.info || {};
+        await c.query('UPDATE imports SET period_from = $2, period_to = $3, acct_last4 = $4, info_read = true WHERE id = $1',
+          [imp.id, okDate(info.from), okDate(info.to), /^\d{4}$/.test(String(info.last4 || '')) ? info.last4 : null]);
+        const quiet = !!f.quiet && !!okDate(info.from);
+        if (added || cleared || quiet) await c.query('UPDATE imports SET added = $1, skipped = $2, stated = $4, read_net = $5 WHERE id = $3', [added, total - added, imp.id, stated, readNet]);
         else await c.query('DELETE FROM imports WHERE id = $1', [imp.id]);
-        out.push({ name: f.name, account, added, skipped: total - added, cleared, locked, importId: added ? imp.id : null });
+        out.push({ name: f.name, account, added, skipped: total - added, cleared, locked, importId: added || quiet ? imp.id : null });
       }
       return out;
     });

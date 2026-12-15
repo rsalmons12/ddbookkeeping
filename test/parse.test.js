@@ -161,3 +161,15 @@ test('DoorDash bank-wording card lines are Supplies', () => {
   assert.equal(categorizeFor('DBCRD PMT AP, AUT 103025 VISA DDA PUR AP', -32.4, names, 'Checking'), 'Supplies');
   assert.equal(categorizeFor('DBCRD PUR AP, AUT 120525 VISA DDA PUR AP', -18.9, names, 'Checking'), 'Supplies');
 });
+
+test('a statement\'s period and account number are read from its text', async () => {
+  const { statementInfo } = await import('../lib/parse.js');
+  const cases = [
+    [['BUSINESS CHECKING', 'Statement Period: 01/01/2025 - 01/31/2025', 'Account Number: XXXXXX4821'], { from: '2025-01-01', to: '2025-01-31', last4: '4821' }],
+    [['For the period January 1, 2025 through January 31, 2025', 'Primary Account: 0000 1234 5678 9012'], { from: '2025-01-01', to: '2025-01-31', last4: '9012' }],
+    [['Account ending in 7733', 'Beginning balance on 3/1/2025 $5,000.00', 'Ending balance on 3/31/2025 $6,210.55'], { from: '2025-03-01', to: '2025-03-31', last4: '7733' }],
+    [['Statement Dates 4/02/25 thru 5/01/25', 'Acct # ****5512'], { from: '2025-04-02', to: '2025-05-01', last4: '5512' }],
+    [['DEPOSITS AND OTHER CREDITS', '08/01 DEPOSIT 500.00'], { from: null, to: null, last4: null }],
+  ];
+  for (const [lines, want] of cases) assert.deepEqual(statementInfo(lines), want, lines[0]);
+});
