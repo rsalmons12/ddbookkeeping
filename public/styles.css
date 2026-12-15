@@ -495,3 +495,17 @@ table.owed th .sub{font-weight:400;font-size:12px;color:var(--mute);margin-top:2
 /* A box a link jumped to */
 .flash>.panel{box-shadow:0 0 0 3px var(--red);transition:box-shadow .3s}
 .allren{margin-bottom:6px}
+
+/* CPA review */
+.cpahead h2{margin:0 0 6px}
+.cpahead.todo{border-left:4px solid var(--warn)}
+.cpahead.done{border-left:4px solid var(--red)}
+.profileform .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px 14px;margin:8px 0 14px}
+.profileform .field{display:flex;flex-direction:column;gap:4px;font-size:13px}
+.profileform .field.wide{grid-column:1/-1}
+.profileform input,.profileform select,.profileform textarea{width:100%}
+.profileform h3{margin:18px 0 4px}
+table.owners input{width:100%;min-width:90px}
+table.owners td{padding:4px}
+#sec-notes textarea{width:100%}
+.formbtns{margin-top:10px}

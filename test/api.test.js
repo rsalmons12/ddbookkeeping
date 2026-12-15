@@ -717,6 +717,19 @@ test('the CPA package, W-9s, statements, and closing the year', { skip }, async 
   const after = (await a(`${B}/reports/1099?year=2025`)).data.vendors.find(v => v.key === john.key);
   assert.ok(after.w9 && after.w9file, 'W-9 is on file');
 
+  // The business profile for the CPA: saved, checked on the year-end list, and in the package.
+  let ye = (await a(`${B}/reports/year-end?year=2025`)).data;
+  assert.equal(ye.items.find(i => i.key === 'profile').ok, false, 'no EIN or owners yet');
+  const saved = (await a(B, { method: 'PATCH', json: { name: 'Close Co', profile: { ein: '123456789', entity: 'partnership', activity: 'Medical billing',
+    method: 'cash', owners: [{ name: 'Pat Owner', pct: 60 }, { name: 'Sam Partner', pct: 40, title: 'Partner' }], notes: 'Sold the building in October.', ssn: '000-00-0000' } } })).data;
+  assert.equal(saved.profile.ein, '12-3456789');
+  assert.equal(saved.profile.ssn, undefined, 'no Social Security numbers are kept');
+  assert.equal((await a(B)).data.book.profile.owners.length, 2);
+  ye = (await a(`${B}/reports/year-end?year=2025`)).data;
+  assert.equal(ye.items.find(i => i.key === 'profile').ok, true);
+  await a(B, { method: 'PATCH', json: { name: 'Close Co', profile: { notes: 'Sold the building in October. Partners paid out.' } } });
+  assert.equal((await a(B)).data.book.profile.ein, '12-3456789', 'saving notes keeps the rest of the profile');
+
   const zip = await a(`${B}/reports/year-end?year=2025&format=zip`);
   assert.equal(zip.status, 200);
   assert.match(zip.headers.get('content-type'), /zip/);
@@ -730,6 +743,9 @@ test('the CPA package, W-9s, statements, and closing the year', { skip }, async 
   const note = await zipText(zip.buf, 'Read me first.txt');
   assert.match(note, /NOT closed/, 'the cover note says the year is still open');
   assert.match(note, /Net profit/);
+  assert.match(note, /EIN:\s+12-3456789/);
+  assert.match(note, /Owner: Sam Partner:?\s+Partner · 40%/);
+  assert.match(note, /Partners paid out/);
   assert.match(await zipText(zip.buf, '1099s.csv'), /John Smith,1099-NEC,1 Nonemployee compensation,2500\.00/i);
 
   // Close 2025: no more changes to it, but notes and check clearing still work.

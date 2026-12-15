@@ -8,6 +8,7 @@ import * as checks from './checks.js';
 import * as review from './review.js';
 import * as months from './months.js';
 import * as yearend from './yearend.js';
+import * as cpa from './cpa.js';
 import * as suspect from './suspect.js';
 import * as history from './history.js';
 
@@ -658,7 +659,7 @@ $('#txform').onsubmit = async e => {
 $('#txamt').oninput = e => { if (Number(e.target.value) < 0) $('#txdir').value = 'out'; };
 
 // ---------- Businesses and sections ----------
-const VIEWS = { checks, invoices, reports, yearend, budgets, documents, settings, admin: settings };
+const VIEWS = { checks, invoices, reports, yearend, cpa, budgets, documents, settings, admin: settings };
 
 function renderSwitcher() {
   const books = ctx.me.books;

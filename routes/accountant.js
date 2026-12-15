@@ -6,6 +6,7 @@ import { sendXLSX, buildXLSX } from '../lib/table.js';
 import { zipStream, safeName } from '../lib/zip.js';
 import { need } from '../lib/access.js';
 import { checkNumber, sendCSV, fillStatementInfo } from './ledger.js';
+import { cleanProfile, profileGaps, profileRows, ENTITIES } from '../lib/profile.js';
 import { invoiceStatus } from './invoices.js';
 import { writeOff, WRITEOFF_LABELS, OPEN } from '../lib/writeoff.js';
 import { aiEnabled, decideWriteOffs, categorizeWithClaude } from '../lib/ai.js';
@@ -185,6 +186,8 @@ export function accountantRoutes(pool, reports, ledger) {
   async function readiness(bookId, year, kind = 'business') {
     const from = `${year}-01-01`, to = `${year}-12-31`;
     await fillStatementInfo(pool, bookId).catch(e => console.error('statement info', e));
+    const [{ profile: rawProfile } = {}] = await all('SELECT profile FROM books WHERE id = $1', [bookId]);
+    const gaps = kind === 'personal' ? [] : profileGaps(cleanProfile(rawProfile || {}));
     const [counts] = await all(`SELECT COUNT(*)::int n FROM transactions WHERE book_id = $1 AND date BETWEEN $2 AND $3 AND NOT voided`, [bookId, from, to]);
     const wo = kind === 'personal' ? { open: 0, check: [] } : await writeOffs({ id: bookId, kind }, year);
     const [[unc], [outst], bank, [noRcpt], accts, invs, v] = await Promise.all([
@@ -258,6 +261,9 @@ export function accountantRoutes(pool, reports, ledger) {
           dated.some(a => a.last4) ? `The statements saved under a date show account number ending ${[...new Set(dated.filter(a => a.last4).map(a => a.last4))].join(', ')}: click Fix to put them under that account's name` : '',
           dated.some(a => !a.last4) ? `${dated.filter(a => !a.last4).flatMap(a => a.dated).join(', ')}: no account number could be read, so they're counted together. Click Fix to say which account they are` : '',
         ].filter(Boolean).join('. '), link: dated.length ? '#overview/accounts' : '#overview/months' },
+      ...(kind === 'personal' ? [] : [{ key: 'profile', soft: true, ok: !gaps.length,
+        title: gaps.length ? 'Business profile for your CPA is missing details' : 'Business profile is filled in (EIN, owners, type of business)',
+        detail: gaps.length ? `Still to add: ${gaps.join('; ')}. It goes in the package so your CPA has it.` : '', link: '#cpa/profile' }]),
       { key: 'checks', ok: !unkeyed, title: unkeyed ? `${unkeyed} check${unkeyed === 1 ? '' : 's'} on bank statements with no payee` : 'Every check has a payee',
         detail: unkeyed ? 'The bank only shows the check number. Key in who it was written to so it lands in the right category and on the 1099 list.' : '', link: '#checks' },
       { key: 'outstanding', ok: !outst.n, info: true, title: outst.n ? `${outst.n} check${outst.n === 1 ? '' : 's'} written but not cashed by Dec 31` : 'No uncashed checks',
@@ -278,7 +284,7 @@ export function accountantRoutes(pool, reports, ledger) {
     const claudeCan = left - unkeyed; // Claude can't know who a bare check was written to
     const total = counts.n;
     const percent = total ? Math.max(0, Math.min(100, Math.floor(((total - Math.min(total, left)) / total) * 100))) : 0;
-    const ready = items.filter(i => !i.info).every(i => i.ok);
+    const ready = items.filter(i => !i.info && !i.soft).every(i => i.ok);
     const over = `${year}-12-31` < new Date().toISOString().slice(0, 10);
     const todo = items.filter(i => !i.info && !i.ok).length;
     const stage = !total ? 'empty' : ready && over ? 'completed' : ready || left <= Math.max(10, total * 0.05) || (percent >= 95 && todo <= 2) ? 'almost' : 'progress';
@@ -330,7 +336,7 @@ export function accountantRoutes(pool, reports, ledger) {
     let decided = 0;
     if (open.length) {
       const answers = await decideWriteOffs(open.map(t => ({ date: t.date, amount: t.amount, category: t.category, payee: t.payee, description: t.description, note: t.note, why: t.wo.why })),
-        { name: book.legal_name || book.name, industry: book.industry });
+        { name: book.legal_name || book.name, industry: cleanProfile(book.profile || {}).activity });
       const ids = [], ds = [];
       open.forEach((t, i) => { if (answers[i]) { ids.push(t.id); ds.push(JSON.stringify(answers[i])); } });
       if (ids.length) {
@@ -481,9 +487,14 @@ export function accountantRoutes(pool, reports, ledger) {
       giftMap.set(k, x);
     }
     const gifts = [...giftMap.values()].sort((a, b) => b.total - a.total);
+    const prof = cleanProfile(b.profile || {}), profGaps = profileGaps(prof);
     const readme = [
       `${b.legal_name || b.name}`, `Books for ${year}, prepared with Ledger on ${new Date().toISOString().slice(0, 10)}`,
       ...(b.address ? [b.address.replace(/\n/g, ', ')] : []), line,
+      'BUSINESS PROFILE', line, ...profileRows(b, prof).map(([k, v]) => `${(k + ':').padEnd(26)} ${v}`),
+      ...(prof.entity && !['sole', 'smllc'].includes(prof.entity) ? [`Note: the tax totals below use Schedule C lines; for a ${ENTITIES[prof.entity].replace(/ \(.*\)$/, '')} they map to that return.`] : []),
+      ...(profGaps.length ? [`Not filled in yet: ${profGaps.join('; ')}.`] : []),
+      ...(prof.notes ? ['', 'NOTES AND QUESTIONS FROM THE OWNER', line, ...prof.notes.split(/\r?\n/)] : []), line,
       closed ? `These books are CLOSED through ${bk.closed}: the figures can't change unless the owner reopens the year.`
         : 'These books are NOT closed yet, so figures may still change. Ask the owner to close the year once you have what you need.',
       '', `Gross income:   ${usd(p.tax.grossIncome)}`, `Deductions:     ${usd(p.tax.deductions)}   (meals at 50%)`, `Net profit:     ${usd(p.tax.netProfit)}`,
@@ -553,7 +564,8 @@ export function accountantRoutes(pool, reports, ledger) {
     const sheets = [
       { name: 'Summary', columns: [{ header: `${b.legal_name || b.name}: year-end package for ${year}`, key: 'a', width: 46 }, { header: '', key: 'b', width: 60 }],
         rows: [
-          { a: 'Business', b: b.legal_name || b.name }, ...(b.address ? [{ a: 'Address', b: b.address.replace(/\n/g, ', ') }] : []),
+          ...profileRows(b, cleanProfile(b.profile || {})).map(([a, v]) => ({ a, b: v })),
+          ...(cleanProfile(b.profile || {}).notes ? [{}, { a: 'Notes and questions from the owner', b: cleanProfile(b.profile || {}).notes, _bold: true }] : []),
           { a: 'Tax year', b: year }, { a: 'Prepared', b: `${new Date().toISOString().slice(0, 10)} by Ledger. Figures are from the books as kept; not a tax return.` }, {},
           { a: 'Gross income', b: usd(tax.grossIncome), _bold: true }, { a: 'Deductions (meals at 50%)', b: usd(tax.deductions), _bold: true },
           { a: 'Net profit', b: usd(tax.netProfit), _bold: true }, {},
