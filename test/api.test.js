@@ -438,6 +438,12 @@ test('1099s and the year-end package', { skip }, async () => {
   assert.equal(r.vendors.find(v => /handy/.test(v.key)).needs, false);
   assert.ok(!r.vendors.some(v => /staples/.test(v.key)), 'supplies are not on the list');
   assert.deepEqual(r.unnamedChecks, { count: 1, total: 2200 });
+  // Money passed on, filed in your own Transfer category, never needs a 1099, even by Zelle
+  await a(`${B}/categories`, { json: { name: 'Pass-through funds', kind: 'transfer' } });
+  const pt = new FormData(); pt.append('files', new Blob(['Date,Description,Amount\n2026-04-05,ZELLE TO 6175550100 KAY,-50000\n']), 'operating checking.csv');
+  const pp = (await a(`${B}/preview`, { form: pt })).data.files; pp[0].rows[0].category = 'Pass-through funds';
+  await a(`${B}/import`, { json: { files: pp } });
+  assert.ok(!(await a(`${B}/reports/1099?year=2026`)).data.vendors.some(v => /kay|6175550100/i.test(v.key + v.name)), 'pass-through is not on the 1099 list');
   assert.equal(r.missingW9, 2);
 
   // W-9 in for Joe, the law firm is marked not needed
@@ -465,7 +471,7 @@ test('1099s and the year-end package', { skip }, async () => {
   const { default: ExcelJS } = await import('exceljs');
   const wb = new ExcelJS.Workbook(); await wb.xlsx.load(pkg.buf);
   assert.deepEqual(wb.worksheets.map(w => w.name), ['Summary', 'Profit & loss', 'Schedule C', 'Transactions', 'Uncategorized', 'Write-offs to check', 'Checks', 'Invoices', '1099s', 'Receipts']);
-  assert.equal(wb.getWorksheet('Transactions').actualRowCount, 9);
+  assert.equal(wb.getWorksheet('Transactions').actualRowCount, 10);
   assert.match(String(wb.getWorksheet('1099s').getRow(2).getCell(1).value), /Joe Electric|Handy Andy/i);
 
   // Changes need the app's request header, like every other change

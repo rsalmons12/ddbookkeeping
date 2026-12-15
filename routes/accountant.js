@@ -52,12 +52,15 @@ export function accountantRoutes(pool, reports, ledger) {
   // Everyone who may need a 1099: paid by check, Zelle or app (unless the category never needs one),
   // or paid in a 1099 category, or marked "track". Totals are split by how they were paid.
   async function vendors1099(bookId, year) {
-    const [rows, settings] = await Promise.all([
+    const [rows, settings, moves] = await Promise.all([
       all(`SELECT account, description, payee, check_no, category, -amount::float AS paid FROM transactions
         WHERE book_id = $1 AND date BETWEEN $2 AND $3 AND amount < 0 AND NOT voided`, [bookId, `${year}-01-01`, `${year}-12-31`]),
       all(`SELECT v.key, v.status, v.w9, v.name, (SELECT MAX(a.id) FROM attachments a WHERE a.book_id = v.book_id AND a.vendor_key = v.key) AS w9file
         FROM vendors v WHERE v.book_id = $1`, [bookId]),
+      all("SELECT name FROM categories WHERE book_id = $1 AND kind = 'transfer'", [bookId]),
     ]);
+    // Your own Transfer categories (money passed through, a property sale) never need a 1099 either.
+    const passThrough = new Set(moves.map(c => c.name));
     const set = Object.fromEntries(settings.map(s => [s.key, s]));
     const limit = threshold1099(year);
     const groups = new Map();
@@ -66,6 +69,7 @@ export function accountantRoutes(pool, reports, ledger) {
       const how = method(t);
       const key = merchantKey(t.payee || t.description);
       const tracked = set[key]?.status === 'track';
+      if (passThrough.has(t.category)) continue;
       const personal = ['check', 'zelle', 'app'].includes(how) && !NEVER.has(t.category);
       if (!tracked && !FORM[t.category] && t.category !== REVIEW && t.category !== 'Large items to sort' && !personal) continue;
       if (how === 'check' && !t.payee) { unnamed.count++; unnamed.total = r2(unnamed.total + t.paid); continue; }
