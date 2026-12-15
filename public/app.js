@@ -251,12 +251,36 @@ const searchText = t => squash([t.description, t.payee, t.note, t.category, t.ac
 // Banks print the same service in different ways.
 const ALIASES = { cashapp: ['cashapp', 'sqcash', 'squarecash', 'sqc'], squarecash: ['cashapp', 'sqcash', 'squarecash', 'sqc'], venmo: ['venmo'], zelle: ['zelle'],
   paypal: ['paypal'], amazon: ['amazon', 'amzn'], amzn: ['amazon', 'amzn'], check: ['check', 'chk'], wire: ['wire'] };
+// "over 100000", ">100k", "under 50" or "between 200k and 600k" look for amounts by size, in or out.
+const num = w => { const m = /^\$?([\d,]*\.?\d+)(k|m)?$/i.exec(w); return m ? Number(m[1].replace(/,/g, '')) * ({ k: 1e3, m: 1e6 }[(m[2] || '').toLowerCase()] || 1) : NaN; };
+function sizeOf(words) {
+  let min = -Infinity, max = Infinity, any = false;
+  const rest = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i].toLowerCase(), glued = /^(>=?|<=?)(.+)$/.exec(w);
+    const op = glued ? glued[1] : w, n = glued ? num(glued[2]) : num(words[i + 1] || '');
+    if (/^(over|above|>=?|min)$/.test(op) && !isNaN(n)) { min = n; any = true; if (!glued) i++; continue; }
+    if (/^(under|below|<=?|max)$/.test(op) && !isNaN(n)) { max = n; any = true; if (!glued) i++; continue; }
+    if (op === 'between' && !isNaN(n) && /^(and|to|-)$/i.test(words[i + 2] || '') && !isNaN(num(words[i + 3] || ''))) {
+      min = n; max = num(words[i + 3]); any = true; i += 3; continue;
+    }
+    rest.push(words[i]);
+  }
+  return { any, min, max, rest };
+}
 function matches(t, words) {
   if (!words.length) return true;
+  const size = sizeOf(words);
+  if (size.any) {
+    const a = Math.abs(t.amount);
+    if (a < size.min || a > size.max) return false;
+    words = size.rest;
+  }
   const text = searchText(t), amt = Math.abs(t.amount).toFixed(2);
   return words.every(w => {
     const n = w.replace(/[$,]/g, '');
     if (/^\d+(\.\d{1,2})?$/.test(n) && (amt === Number(n).toFixed(2) || amt.startsWith(n))) return true;
+    if (/^[\d.]+[km]$/i.test(n) && amt === num(n).toFixed(2)) return true; // "300k" is $300,000.00
     const q = squash(w);
     return (ALIASES[q] || [q]).some(a => text.includes(a));
   });
@@ -269,7 +293,9 @@ function filtered() {
   const words = searchWords();
   const way = t => !S.dir || (S.dir === 'in' ? t.amount > 0 : t.amount < 0); // the Money in / Money out switch
   if (S.only) return S.data.transactions.filter(t => S.only.has(t.id) && way(t));
-  return S.data.transactions.filter(t => way(t) && (searchAll() || inPeriod(t)) && (!S.cat || t.category === S.cat) && (!S.acct || t.account === S.acct) && matches(t, words));
+  const rows = S.data.transactions.filter(t => way(t) && (searchAll() || inPeriod(t)) && (!S.cat || t.category === S.cat) && (!S.acct || t.account === S.acct) && matches(t, words));
+  // Searching by size lists the biggest first.
+  return sizeOf(words).any ? rows.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount)) : rows;
 }
 
 function renderTable() {
