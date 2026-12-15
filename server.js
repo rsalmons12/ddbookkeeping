@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createPool, migrate } from './lib/db.js';
 import { authRoutes } from './lib/auth.js';
 import { loadBook } from './lib/access.js';
-import { aiEnabled } from './lib/ai.js';
+import { aiEnabled, aiErrorMessage } from './lib/ai.js';
 import { booksRoutes } from './routes/books.js';
 import { ledgerRoutes } from './routes/ledger.js';
 import { reportsRoutes } from './routes/reports.js';
@@ -66,6 +66,9 @@ export function createApp(pool) {
   app.use((err, req, res, next) => {
     // The database refuses changes to a closed year; say so plainly.
     if (err.code === 'P0001' && /^Ledger: /.test(err.message || '')) return res.status(409).json({ error: err.message.replace(/^Ledger: /, '') });
+    // A failed call to Claude: never pass its status on (a 401 would sign you out), say what to fix.
+    const ai = aiErrorMessage(err);
+    if (ai) { console.error('Claude API error:', err.status, err.message); return res.status(502).json({ error: ai }); }
     if (!err.expose) console.error(err);
     const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 413 : 500);
     res.status(status).json({ error: status === 413 ? 'That file is too large.' : err.expose ? err.message : 'Something went wrong on the server.' });
