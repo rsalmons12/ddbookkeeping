@@ -26,19 +26,20 @@ export async function show(el, opts = {}) {
       <div class="ph"><h2>Business profile</h2><span class="hint">Goes in the package, so your CPA has it</span></div>
       <div id="cpaprofile"></div>
     </div>
+    <div class="panel" id="sec-owners"${can('settings') ? '' : ' hidden'}></div>
     <div class="panel" id="sec-notes">
       <div class="ph"><h2>Notes and questions for your CPA</h2></div>
       <p class="hint">Anything your CPA should know: a property sale, partner payouts, a new loan, money you put in, things you weren't sure how to file. It goes at the top of the package.</p>
       <textarea id="cpanotes" rows="6" ${can('settings') ? '' : 'disabled'} placeholder="e.g. Sold the building on Oct 10 for $1,063,370 (closing statement attached). Paid each partner their share in October.">${esc(profile.notes || '')}</textarea>
       ${can('settings') ? '<div class="formbtns"><button class="btn" id="savenotes">Save notes</button></div>' : ''}
     </div>`;
-  $('#cpayear', el)?.addEventListener('change', e => { year = e.target.value; needs($('#cpaneeds', el), opts); });
+  $('#cpayear', el)?.addEventListener('change', e => { year = e.target.value; needs($('#cpaneeds', el), opts); ownersPanel($('#sec-owners', el)); });
   profileForm($('#cpaprofile', el), bk.book);
   $('#savenotes', el)?.addEventListener('click', async () => {
     try { await api(B(), { method: 'PATCH', json: { name: bk.book.name, profile: { notes: $('#cpanotes', el).value } } }); toast('Notes saved. They go in the package.'); }
     catch (e) { toast(e.message); }
   });
-  await needs($('#cpaneeds', el), opts);
+  await Promise.all([needs($('#cpaneeds', el), opts), ownersPanel($('#sec-owners', el))]);
   if (opts.sub) setTimeout(() => $(`#sec-${opts.sub}`, el)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 200);
 }
 
@@ -157,6 +158,96 @@ function profileForm(box, book) {
       if (r.profile?.ein) $('#pein', box).value = r.profile.ein;
       toast('Profile saved. It goes in the CPA package.');
       needs($('#cpaneeds'), {});
+      ownersPanel($('#sec-owners'));
     } catch (err) { toast(err.message); }
   };
+}
+
+// Each owner's personal return (Form 1040) for the year: what the business paid them, and a
+// checklist of the papers their CPA needs, each with its documents. Owners and managers only.
+const openOwners = new Set();
+async function ownersPanel(box) {
+  if (!box || !can('settings')) return;
+  const r = await api(B(`/owners/tax?year=${year}`));
+  const head = `<div class="ph"><h2>Owners' personal returns (1040) for ${esc(year)}</h2></div>`;
+  if (!r.owners.length) {
+    box.innerHTML = `${head}<p class="hint">Add the owners in the business profile above (with their share), and each gets a checklist here for their personal tax return.</p>`;
+    return;
+  }
+  if (!openOwners.size) openOwners.add(r.owners[0].name);
+  const status = (k, v) => `<select data-st="${k}" aria-label="Status"><option value=""${!v ? ' selected' : ''}>–</option><option value="have"${v === 'have' ? ' selected' : ''}>Have it</option>
+    <option value="na"${v === 'na' ? ' selected' : ''}>Not this year</option><option value="unsure"${v === 'unsure' ? ' selected' : ''}>Not sure</option></select>`;
+  const card = (o, idx) => {
+    const d = o.data, docs = k => o.docs.filter(x => x.type === k);
+    const files = k => docs(k).map(x => `<span class="ofile"><a href="${B(`/attachments/${x.id}/file`)}" target="_blank" rel="noopener">${esc(x.filename)}</a><button type="button" class="notebtn" data-rmdoc="${x.id}" aria-label="Remove file">×</button></span>`).join('');
+    return `<details class="ownercard" data-owner="${idx}"${openOwners.has(o.name) ? ' open' : ''}>
+      <summary><b>${esc(o.name)}</b>${o.pct != null ? ` · ${o.pct}%` : ''}<span class="sub">${o.progress.done} of ${o.progress.total} answered${o.progress.unsure ? ` · ${o.progress.unsure} not sure` : ''} · ${o.docs.length} file${o.docs.length === 1 ? '' : 's'}</span></summary>
+      <div class="kpis">
+        <div class="kpi"><div class="l">Share of ${esc(year)} net profit</div><div class="v">${o.fromBooks.share != null ? fmt(o.fromBooks.share).replace(/\.\d\d$/, '') : '–'}</div><div class="d">${o.pct != null ? `${o.pct}% of ${fmt(r.netProfit).replace(/\.\d\d$/, '')}` : 'add their share % in the profile'}</div></div>
+        <div class="kpi"><div class="l">Owner draws paid to ${esc(o.name.split(' ')[0])}</div><div class="v">${fmt(o.fromBooks.draws).replace(/\.\d\d$/, '')}</div><div class="d">filed as Owner draw${r.owners.length > 1 ? ', with their name on it' : ''}</div></div>
+      </div>
+      <p class="hint">Your CPA uses the profit share for ${o.pct != null && r.owners.length > 1 ? 'your K-1' : 'your Schedule C and self-employment tax'}; draws aren't taxed again, but they want the total.</p>
+      <div class="pgrid">
+        <label class="field">Filing status<select data-f="filing"><option value="">Pick one…</option>${Object.entries(r.filing).map(([k, v]) => `<option value="${k}"${d.filing === k ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label class="field">Dependents<input data-f="dependents" type="number" min="0" max="20" value="${d.dependents ?? ''}" placeholder="How many"></label>
+      </div>
+      ${r.groups.map(([group, list]) => `<h4>${esc(group)}</h4>
+        <table class="report owneritems"><tbody>${list.map(([k, label, hint, amt]) => `<tr data-k="${k}">
+          <th scope="row">${esc(label)}${hint ? `<div class="sub">${esc(hint)}</div>` : ''}</th>
+          <td>${status(k, d.items[k]?.status)}</td>
+          <td>${amt ? `<input data-amt="${k}" value="${esc(d.items[k]?.amount || '')}" placeholder="${esc(amt)}" aria-label="${esc(amt)}">` : ''}</td>
+          <td class="ofiles">${files(k)}<button type="button" class="notebtn" data-up="${k}">upload</button></td></tr>`).join('')}</tbody></table>`).join('')}
+      ${o.docs.some(x => !r.groups.some(([, l]) => l.some(([k]) => k === x.type))) ? `<h4>Other files</h4><p class="ofiles">${files('other')}</p>` : ''}
+      <label class="field wide">Notes for the CPA about ${esc(o.name.split(' ')[0])}'s return<textarea data-f="notes" rows="3">${esc(d.notes || '')}</textarea></label>
+      <div class="formbtns"><button type="button" class="btn primary" data-save>Save ${esc(o.name.split(' ')[0])}'s checklist</button>
+        <button type="button" class="btn ghost" data-up="other">Upload another document</button></div>
+    </details>`;
+  };
+  box.innerHTML = `${head}
+    <p class="hint">What each owner's CPA needs for their own tax return. For each item pick <b>Have it</b> and upload it, <b>Not this year</b>, or <b>Not sure</b> (your CPA will ask).
+      It all goes in the package, in a folder for each owner. These papers often show Social Security numbers, so only owners and managers of this business can see them.</p>
+    ${r.unassignedDraws ? `<p class="warnline">${fmt(r.unassignedDraws)} in owner draws has no owner's name on it, so it isn't counted for anyone. Type who got each one in its Pay to box.</p>` : ''}
+    ${r.owners.map(card).join('')}`;
+
+  const ownerOf = el => r.owners[Number(el.closest('[data-owner]').dataset.owner)];
+  const collect = cardEl => {
+    const o = ownerOf(cardEl), items = {};
+    for (const tr of $$('tr[data-k]', cardEl)) {
+      const k = tr.dataset.k, st = $('[data-st]', tr).value, amt = $('[data-amt]', tr)?.value.trim() || '';
+      if (st || amt || o.data.items[k]?.note) items[k] = { status: st, amount: amt, note: o.data.items[k]?.note || '' };
+    }
+    return { filing: $('[data-f="filing"]', cardEl).value, dependents: $('[data-f="dependents"]', cardEl).value, notes: $('[data-f="notes"]', cardEl).value, items };
+  };
+  const save = async (cardEl, quiet) => {
+    const o = ownerOf(cardEl);
+    const x = await api(B('/owners/tax'), { method: 'PUT', json: { year, owner: o.name, data: collect(cardEl) } });
+    o.data = x.data;
+    if (!quiet) toast(`Saved ${o.name}'s checklist: ${x.progress.done} of ${x.progress.total} answered.`);
+  };
+  $$('details.ownercard', box).forEach(c => c.addEventListener('toggle', () => { const n = ownerOf(c).name; c.open ? openOwners.add(n) : openOwners.delete(n); }));
+  $$('[data-save]', box).forEach(b => b.onclick = async () => { try { await save(b.closest('details')); ownersPanel(box); } catch (e) { toast(e.message); } });
+  $$('[data-up]', box).forEach(b => b.onclick = () => {
+    const cardEl = b.closest('details'), o = ownerOf(cardEl), type = b.dataset.up;
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.multiple = true; inp.accept = '.pdf,image/*,.csv,.xlsx,.doc,.docx,.txt';
+    inp.onchange = async () => {
+      if (!inp.files.length) return;
+      const fd = new FormData();
+      fd.append('owner', o.name); fd.append('year', year); fd.append('type', type);
+      for (const f of inp.files) fd.append('files', f);
+      try {
+        await api(B('/owners/docs'), { method: 'POST', body: fd });
+        const st = $(`tr[data-k="${type}"] [data-st]`, cardEl);
+        if (st && !st.value) st.value = 'have'; // uploading it means you have it
+        await save(cardEl, true);
+        toast(`${inp.files.length === 1 ? 'File' : 'Files'} added to ${o.name}'s ${year} papers.`);
+        ownersPanel(box);
+      } catch (e) { toast(e.message); }
+    };
+    inp.click();
+  });
+  $$('[data-rmdoc]', box).forEach(b => b.onclick = async () => {
+    if (!confirm('Remove this file?')) return;
+    try { await api(B(`/attachments/${b.dataset.rmdoc}`), { method: 'DELETE' }); ownersPanel(box); } catch (e) { toast(e.message); }
+  });
 }

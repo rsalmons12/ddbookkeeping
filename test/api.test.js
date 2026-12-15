@@ -730,6 +730,21 @@ test('the CPA package, W-9s, statements, and closing the year', { skip }, async 
   await a(B, { method: 'PATCH', json: { name: 'Close Co', profile: { notes: 'Sold the building in October. Partners paid out.' } } });
   assert.equal((await a(B)).data.book.profile.ein, '12-3456789', 'saving notes keeps the rest of the profile');
 
+  // Each owner's personal return (1040): a checklist, documents, and what the business paid them.
+  let ot = (await a(`${B}/owners/tax?year=2025`)).data;
+  assert.deepEqual(ot.owners.map(o => o.name), ['Pat Owner', 'Sam Partner']);
+  assert.equal(ot.owners[0].fromBooks.share, Math.round(ot.netProfit * 0.6 * 100) / 100);
+  const put = await a(`${B}/owners/tax`, { method: 'PUT', json: { year: '2025', owner: 'Pat Owner',
+    data: { filing: 'mfj', dependents: 2, items: { w2: { status: 'have' }, mortgage: { status: 'na' }, estfed: { status: 'have', amount: '$8,000' }, bogus: { status: 'have' } } } } });
+  assert.equal(put.data.progress.done, 3);
+  assert.equal(put.data.data.items.bogus, undefined);
+  assert.equal((await a(`${B}/owners/tax`, { method: 'PUT', json: { year: '2025', owner: 'Nobody', data: {} } })).status, 400);
+  const df = new FormData(); df.append('owner', 'Pat Owner'); df.append('year', '2025'); df.append('type', 'w2'); df.append('files', new Blob(['%PDF-1.4 w2']), 'W-2 Acme.pdf');
+  assert.equal((await a(`${B}/owners/docs`, { form: df })).status, 200);
+  ot = (await a(`${B}/owners/tax?year=2025`)).data;
+  assert.equal(ot.owners[0].docs[0].filename, 'W-2 Acme.pdf');
+  assert.ok(!(await a(`${B}/attachments`)).data.attachments.some(x => x.filename === 'W-2 Acme.pdf'), 'personal papers stay out of the receipts list');
+
   const zip = await a(`${B}/reports/year-end?year=2025&format=zip`);
   assert.equal(zip.status, 200);
   assert.match(zip.headers.get('content-type'), /zip/);
@@ -746,6 +761,12 @@ test('the CPA package, W-9s, statements, and closing the year', { skip }, async 
   assert.match(note, /EIN:\s+12-3456789/);
   assert.match(note, /Owner: Sam Partner:?\s+Partner · 40%/);
   assert.match(note, /Partners paid out/);
+  assert.match(note, /OWNERS' PERSONAL RETURNS/);
+  assert.ok(zipNames(zip.buf).includes('Owners/Pat Owner/W-2 Acme.pdf'), zipNames(zip.buf).join(' | '));
+  const list1040 = await zipText(zip.buf, 'Owners/Pat Owner/1040 checklist 2025.txt');
+  assert.match(list1040, /Married filing jointly/);
+  assert.match(list1040, /\[HAVE IT\] W-2 wages\s+Files: W-2 Acme\.pdf/);
+  assert.match(list1040, /\[HAVE IT\] Federal estimated tax payments: \$8,000/);
   assert.match(await zipText(zip.buf, '1099s.csv'), /John Smith,1099-NEC,1 Nonemployee compensation,2500\.00/i);
 
   // Close 2025: no more changes to it, but notes and check clearing still work.

@@ -7,6 +7,8 @@ import { zipStream, safeName } from '../lib/zip.js';
 import { need } from '../lib/access.js';
 import { checkNumber, sendCSV, fillStatementInfo } from './ledger.js';
 import { cleanProfile, profileGaps, profileRows, ENTITIES } from '../lib/profile.js';
+import { OWNER_ITEMS, ITEM_KEYS, FILING, cleanOwnerTax, ownerProgress, ownerChecklistText } from '../lib/ownertax.js';
+import { can } from '../lib/access.js';
 import { invoiceStatus } from './invoices.js';
 import { writeOff, WRITEOFF_LABELS, OPEN } from '../lib/writeoff.js';
 import { aiEnabled, decideWriteOffs, categorizeWithClaude } from '../lib/ai.js';
@@ -404,6 +406,66 @@ export function accountantRoutes(pool, reports, ledger) {
     res.json({ ok: true });
   });
 
+  // Owners' personal returns (Form 1040): a checklist and documents per owner and tax year,
+  // with what the business paid each owner. Owners and managers only: these are personal papers.
+  const ownerUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 30 * 1024 * 1024, files: 10 } });
+  const ownersOf = book => cleanProfile(book.profile || {}).owners;
+  async function ownersTax(book, year) {
+    const owners = ownersOf(book);
+    const [rows, docs, draws, tax] = await Promise.all([
+      all('SELECT owner, data FROM owner_tax WHERE book_id = $1 AND year = $2', [book.id, Number(year)]),
+      all('SELECT id, filename, owner_doc, owner_type FROM attachments WHERE book_id = $1 AND owner_year = $2 AND owner_doc IS NOT NULL ORDER BY id', [book.id, Number(year)]),
+      all(`SELECT payee, description, -amount::float AS paid FROM transactions WHERE book_id = $1 AND category = 'Owner draw' AND amount < 0
+        AND date BETWEEN $2 AND $3 AND NOT voided`, [book.id, `${year}-01-01`, `${year}-12-31`]),
+      reports.taxSummary(book.id, year),
+    ]);
+    // Owner draws go to the owner whose name is on the line; with one owner, all of them are theirs.
+    const norm = s => String(s || '').toLowerCase().replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const per = owners.map(() => 0);
+    let unassigned = 0;
+    for (const d of draws) {
+      const text = ` ${norm(`${d.payee} ${d.description}`)} `;
+      const i = owners.findIndex(o => { const w = norm(o.name).split(' ').filter(x => x.length > 1); return w.length && w.every(x => text.includes(` ${x} `)); });
+      if (i >= 0) per[i] += d.paid; else unassigned += d.paid;
+    }
+    if (owners.length === 1) { per[0] += unassigned; unassigned = 0; }
+    return {
+      year, groups: OWNER_ITEMS, filing: FILING, netProfit: tax.netProfit, unassignedDraws: r2(unassigned),
+      owners: owners.map((o, i) => {
+        const d = cleanOwnerTax(rows.find(x => x.owner === o.name)?.data || {});
+        return { name: o.name, pct: o.pct, data: d, progress: ownerProgress(d),
+          docs: docs.filter(x => x.owner_doc === o.name).map(x => ({ id: x.id, filename: x.filename, type: x.owner_type })),
+          fromBooks: { share: o.pct != null ? r2(tax.netProfit * o.pct / 100) : null, draws: r2(per[i]) } };
+      }),
+    };
+  }
+  const ownerNamed = (book, name) => ownersOf(book).find(o => o.name === String(name || ''));
+
+  r.get(`${B}/owners/tax`, need('settings'), async (req, res) => res.json(await ownersTax(req.book, yearOf(req.query.year))));
+
+  r.put(`${B}/owners/tax`, need('settings'), async (req, res) => {
+    const year = Number(yearOf(req.body?.year)), owner = ownerNamed(req.book, req.body?.owner);
+    if (!owner) return res.status(400).json({ error: 'Add this owner to the business profile first.' });
+    const data = cleanOwnerTax(req.body?.data || {});
+    await pool.query(`INSERT INTO owner_tax (book_id, year, owner, data) VALUES ($1, $2, $3, $4)
+      ON CONFLICT (book_id, year, owner) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`, [req.book.id, year, owner.name, JSON.stringify(data)]);
+    res.json({ ok: true, data, progress: ownerProgress(data) });
+  });
+
+  r.post(`${B}/owners/docs`, need('settings'), ownerUpload.array('files'), async (req, res) => {
+    const year = Number(yearOf(req.body?.year)), owner = ownerNamed(req.book, req.body?.owner);
+    if (!owner) return res.status(400).json({ error: 'Add this owner to the business profile first.' });
+    if (!req.files?.length) return res.status(400).json({ error: 'Pick a file.' });
+    const type = ITEM_KEYS.includes(req.body?.type) ? req.body.type : 'other';
+    for (const f of req.files) {
+      const filename = Buffer.from(f.originalname, 'latin1').toString('utf8').slice(0, 200) || 'document';
+      await pool.query(`INSERT INTO attachments (book_id, kind, filename, mime, size, data, note, uploaded_by, owner_doc, owner_year, owner_type)
+        VALUES ($1, 'document', $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [req.book.id, filename, f.mimetype || 'application/octet-stream', f.size, f.buffer, `1040 ${year}: ${owner.name}`, req.user.id, owner.name, year, type]);
+    }
+    res.json({ ok: true, added: req.files.length });
+  });
+
   // The original statement files from an import, kept for the package. Same file twice is kept once.
   const stmtUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 30 * 1024 * 1024, files: 10 } });
   r.post(`${B}/statements`, stmtUpload.array('files'), async (req, res) => {
@@ -433,7 +495,7 @@ export function accountantRoutes(pool, reports, ledger) {
         FROM attachments a LEFT JOIN transactions t ON t.book_id = a.book_id AND t.id = a.transaction_id
         WHERE a.book_id = $1 AND (t.date BETWEEN $2 AND $3 OR a.vendor_key IS NOT NULL
           OR (t.id IS NULL AND a.statement_account IS NOT NULL AND a.statement_year = $4)
-          OR (t.id IS NULL AND a.vendor_key IS NULL AND a.statement_account IS NULL AND EXTRACT(YEAR FROM a.created_at) = $4))
+          OR (t.id IS NULL AND a.vendor_key IS NULL AND a.statement_account IS NULL AND a.owner_doc IS NULL AND EXTRACT(YEAR FROM a.created_at) = $4))
         ORDER BY COALESCE(t.date, a.created_at::date), a.id`, [bookId, `${year}-01-01`, `${year}-12-31`, Number(year)]),
     ]);
     const need99 = new Set(p.v.vendors.filter(x => x.needs || x.w9).map(x => x.key));
@@ -460,6 +522,18 @@ export function accountantRoutes(pool, reports, ledger) {
       }
       const [{ data }] = await all('SELECT data FROM attachments WHERE id = $1', [f.id]); // one at a time, to keep memory low
       placed.push(await z.add(name, data, new Date(f.created_at)));
+    }
+    // Each owner's personal-return papers and checklist (owners and managers only).
+    const ownerPack = can(req.role, 'settings') && b.kind !== 'personal' ? await ownersTax(b, year) : null;
+    for (const o of ownerPack?.owners || []) {
+      const dir = `Owners/${safeName(o.name)}`;
+      for (const d of o.docs) {
+        const [{ data }] = await all('SELECT data FROM attachments WHERE id = $1', [d.id]);
+        await z.add(`${dir}/${safeName(d.filename)}`, data);
+      }
+      await z.add(`${dir}/1040 checklist ${year}.txt`, ownerChecklistText(o, year, o.data, o.docs,
+        { share: o.fromBooks.share != null ? usd(o.fromBooks.share) : null, draws: usd(o.fromBooks.draws),
+          drawsNote: ownerPack.unassignedDraws ? `${usd(ownerPack.unassignedDraws)} more in owner draws has no owner's name on it` : '' }));
     }
     const forms = p.v.vendors.filter(x => x.needs);
     const csvCell = s => /[",\n]/.test(String(s)) ? `"${String(s).replace(/"/g, '""')}"` : String(s);
@@ -505,8 +579,12 @@ export function accountantRoutes(pool, reports, ledger) {
       `Statements/        ${counts.statements} bank and card statement file(s) uploaded to Ledger, by account.`,
       `W-9s/              ${counts.w9} W-9 form(s) for payees on the 1099 list.`,
       `1099s.csv          ${forms.length} payee(s) at or over the $${p.v.threshold.toLocaleString()} threshold, with form, box and amount.`,
+      ...(ownerPack?.owners.length ? [`Owners/            each owner's personal-return (1040) checklist and the documents they uploaded.`] : []),
       ...(counts.other ? [`Other documents/   ${counts.other} other file(s) uploaded in ${year}.`] : []),
       '', 'ACCOUNTS', line, ...p.ready.accounts.map(a => `${a.account}: ${a.count} transactions${a.missing.length ? `; NO TRANSACTIONS in ${a.missing.map(m => MON[m - 1]).join(', ')}` : ', every month'}`),
+      ...(ownerPack?.owners.length ? ['', "OWNERS' PERSONAL RETURNS (Form 1040)", line,
+        ...ownerPack.owners.map(o => `- ${o.name}${o.pct != null ? ` (${o.pct}%)` : ''}: share of net profit ${o.fromBooks.share != null ? usd(o.fromBooks.share) : 'n/a'}, owner draws ${usd(o.fromBooks.draws)}; checklist ${o.progress.done} of ${o.progress.total} answered${o.progress.unsure ? `, ${o.progress.unsure} marked not sure` : ''}; ${o.docs.length} file(s).`),
+        ...(ownerPack.unassignedDraws ? [`- ${usd(ownerPack.unassignedDraws)} in owner draws has no owner's name on it: ask the owners who received it.`] : [])] : []),
       '', 'STILL OPEN', line, ...(todo.length ? todo.map(i => `- ${i.title}${i.detail ? `. ${i.detail}` : ''}`) : ['- Nothing: every checklist item is done.']),
       ...notes.map(i => `- Note: ${i.title}${i.detail ? `. ${i.detail}` : ''}`),
       ...(loans.length ? ['', 'LOANS (not income or expenses; for the balance sheet)', line,

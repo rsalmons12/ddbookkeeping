@@ -509,3 +509,20 @@ table.owners input{width:100%;min-width:90px}
 table.owners td{padding:4px}
 #sec-notes textarea{width:100%}
 .formbtns{margin-top:10px}
+
+/* Owners' personal returns */
+.ownercard{border:1px solid var(--line,#ddd);border-radius:10px;padding:10px 14px;margin:10px 0;background:var(--bg,#fff)}
+.ownercard>summary{cursor:pointer;font-size:16px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.ownercard>summary .sub{font-size:13px;color:var(--mute)}
+.ownercard h4{margin:16px 0 4px}
+.ownercard .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px 14px;margin:10px 0}
+.ownercard .field{display:flex;flex-direction:column;gap:4px;font-size:13px}
+.ownercard .field.wide{margin-top:12px}
+.ownercard textarea,.ownercard select,.ownercard input{width:100%}
+table.owneritems th{font-weight:500;width:48%}
+table.owneritems th .sub{font-weight:400;font-size:12px;color:var(--mute);margin-top:2px}
+table.owneritems td{vertical-align:top;padding:6px}
+table.owneritems td:nth-child(2){width:150px}
+table.owneritems td:nth-child(3){width:170px}
+.ofiles{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}
+.ofile{display:inline-flex;gap:2px;align-items:center;font-size:13px}
