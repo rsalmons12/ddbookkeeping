@@ -531,3 +531,14 @@ table.owneritems td:nth-child(3){width:170px}
 .t99fields{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .t99fields input{min-width:0;flex:1 1 160px} .t99fields input.tin4{flex:0 0 80px} .t99fields select{flex:0 0 auto}
 .t99fields .ok{color:#2e7d32;font-weight:600} .t99fields .todo{color:var(--mute);font-weight:600}
+/* Claude's check */
+.findings{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:10px}
+.finding{border:1px solid var(--line);border-left:5px solid var(--line);border-radius:8px;padding:10px 14px;background:var(--panel)}
+.finding.sev-high{border-left-color:#d9452b} .finding.sev-medium{border-left-color:#e3a21a} .finding.sev-low{border-left-color:var(--red)}
+.finding.done{opacity:.6}
+.finding .fhead{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
+.finding .sev,.finding .fkind{font-size:12px;font-weight:700;padding:1px 8px;border-radius:999px;background:var(--bg)}
+.finding.sev-high .sev{background:#fde3dc;color:#a3321a} .finding.sev-medium .sev{background:#fdf0d2;color:#7a5200}
+.finding .fdone{margin-left:auto;font-weight:600;color:var(--mute)}
+.finding p{margin:6px 0} .finding details{margin:4px 0} .finding summary{cursor:pointer;color:var(--mute)}
+.finding .factions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px}

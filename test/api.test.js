@@ -452,6 +452,11 @@ test('1099s and the year-end package', { skip }, async () => {
   r = (await a(`${B}/reports/1099?year=2026`)).data;
   assert.deepEqual([r.needCount, r.missingW9], [1, 0]);
 
+  // Claude's check: nothing saved yet, and it says plainly when Claude is off
+  const rv = (await a(`${B}/review?year=2026`)).data;
+  assert.equal(rv.review, null);
+  if (!rv.ai) assert.match((await a(`${B}/review`, { json: { year: 2026 } })).data.error, /ANTHROPIC_API_KEY/);
+
   // The printable 1099s: address and only the last 4 of the tax ID are kept
   assert.equal((await a(`${B}/vendors`, { json: { key: 'joe electric', address: '12 Main St\nBoston, MA 02101', tin: '123-45-6789', tin_kind: 'ssn' } })).status, 200);
   assert.equal((await a(`${B}/vendors`, { json: { key: 'joe electric', tin: '12' } })).status, 400);

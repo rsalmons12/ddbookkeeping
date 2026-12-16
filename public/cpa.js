@@ -22,6 +22,7 @@ export async function show(el, opts = {}) {
     <div class="viewhead"><h1>CPA review</h1>
       ${years.length ? `<span class="dl"><select id="cpayear" aria-label="Tax year">${years.map(y => `<option${y.year === year ? ' selected' : ''}>${y.year}</option>`).join('')}</select></span>` : ''}</div>
     <div id="cpaneeds"></div>
+    <div class="panel" id="sec-check"></div>
     <div class="panel" id="sec-profile">
       <div class="ph"><h2>Business profile</h2><span class="hint">Goes in the package, so your CPA has it</span></div>
       <div id="cpaprofile"></div>
@@ -33,13 +34,13 @@ export async function show(el, opts = {}) {
       <textarea id="cpanotes" rows="6" ${can('settings') ? '' : 'disabled'} placeholder="e.g. Sold the building on Oct 10 for $1,063,370 (closing statement attached). Paid each partner their share in October.">${esc(profile.notes || '')}</textarea>
       ${can('settings') ? '<div class="formbtns"><button class="btn" id="savenotes">Save notes</button></div>' : ''}
     </div>`;
-  $('#cpayear', el)?.addEventListener('change', e => { year = e.target.value; needs($('#cpaneeds', el), opts); ownersPanel($('#sec-owners', el)); });
+  $('#cpayear', el)?.addEventListener('change', e => { year = e.target.value; needs($('#cpaneeds', el), opts); ownersPanel($('#sec-owners', el)); checkPanel($('#sec-check', el), opts); });
   profileForm($('#cpaprofile', el), bk.book);
   $('#savenotes', el)?.addEventListener('click', async () => {
     try { await api(B(), { method: 'PATCH', json: { name: bk.book.name, profile: { notes: $('#cpanotes', el).value } } }); toast('Notes saved. They go in the package.'); }
     catch (e) { toast(e.message); }
   });
-  await Promise.all([needs($('#cpaneeds', el), opts), ownersPanel($('#sec-owners', el))]);
+  await Promise.all([needs($('#cpaneeds', el), opts), ownersPanel($('#sec-owners', el)), checkPanel($('#sec-check', el), opts)]);
   if (opts.sub) setTimeout(() => $(`#sec-${opts.sub}`, el)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 200);
 }
 
@@ -249,5 +250,55 @@ async function ownersPanel(box) {
   $$('[data-rmdoc]', box).forEach(b => b.onclick = async () => {
     if (!confirm('Remove this file?')) return;
     try { await api(B(`/attachments/${b.dataset.rmdoc}`), { method: 'DELETE' }); ownersPanel(box); } catch (e) { toast(e.message); }
+  });
+}
+
+// "Have Claude check everything": Claude looks over the whole year like a CPA would and lists
+// what to fix: wrong categories, risks, duplicates, gaps. Nothing changes until you click.
+const SEV = { high: 'Fix first', medium: 'Worth fixing', low: 'Minor' };
+const KIND = { wrong_category: 'Wrong category?', risk: 'Audit risk', duplicate: 'Duplicate?', missing: 'Missing', tax: 'Tax' };
+async function checkPanel(box, opts) {
+  let r;
+  try { r = await api(B(`/review?year=${year}`)); } catch (e) { box.innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; }
+  const edit = can('write'), rev = r.review;
+  const left = rev ? rev.findings.filter(f => !f.done) : [];
+  const when = rev ? new Date(rev.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  box.innerHTML = `
+    <div class="ph"><h2>Claude's check</h2>
+      ${edit && r.ai ? `<span class="dl"><button class="btn ${rev ? 'ghost' : 'primary'}" id="runcheck">${rev ? 'Check again' : 'Have Claude check everything'}</button></span>` : ''}</div>
+    <p class="hint">Claude looks over all of ${esc(year)} the way a CPA or an IRS examiner would: anything that looks like it's in the wrong category, risky items, possible duplicates and what's missing.
+      Nothing changes until you click a fix, and every fix can be undone from History.${r.ai ? '' : ' <b>Turn Claude on first:</b> add ANTHROPIC_API_KEY on Render.'}</p>
+    ${!rev ? '' : `<p class="hint">Checked ${esc(when)} · ${rev.checked.toLocaleString()} transactions · ${left.length ? `<b>${left.length} of ${rev.findings.length} still open</b>` : rev.findings.length ? 'all handled' : 'nothing to fix'}</p>
+      ${rev.findings.length ? `<ol class="findings">${rev.findings.map((f, i) => `
+        <li class="finding sev-${esc(f.severity)}${f.done ? ' done' : ''}" data-i="${i}">
+          <div class="fhead"><span class="sev">${esc(SEV[f.severity] || f.severity)}</span><span class="fkind">${esc(KIND[f.kind] || f.kind)}</span>
+            <b>${esc(f.title)}</b>${f.done ? `<span class="fdone">${f.done === 'fixed' ? '✓ Fixed' : 'Set aside'}</span>` : ''}</div>
+          <p>${esc(f.detail)}</p>
+          ${f.count ? `<details><summary>${f.count.toLocaleString()} transaction${f.count === 1 ? '' : 's'}, ${esc(fmt(f.total))}</summary>
+            <table class="report"><tbody>${f.sample.map(t => `<tr><td>${esc(t.date)}</td><td>${esc(t.description)}</td><td>${esc(t.category)}</td><td class="num">${esc(fmt(t.amount))}</td></tr>`).join('')}</tbody></table>
+            ${f.count > f.sample.length ? `<p class="hint">The ${f.sample.length} biggest are shown.</p>` : ''}</details>` : ''}
+          ${edit ? `<div class="factions">
+            ${!f.done && f.suggested && f.count ? `<button class="btn primary" data-move>Move ${f.count === 1 ? 'it' : `all ${f.count.toLocaleString()}`} to ${esc(f.suggested)}</button>` : ''}
+            ${!f.done ? `<button class="btn ghost" data-mark="fixed">I fixed it</button><button class="notebtn" data-mark="dismissed">Looks fine, set aside</button>` : `<button class="notebtn" data-mark="">Reopen</button>`}
+          </div>` : ''}
+        </li>`).join('')}</ol>` : '<p class="hint">✓ Claude found nothing to fix.</p>'}`}`;
+  const mark = async (i, done) => { await api(B(`/review/${i}`), { method: 'PATCH', json: { year, done } }); };
+  $('#runcheck', box)?.addEventListener('click', async e => {
+    e.target.disabled = true; e.target.textContent = 'Claude is checking… (a minute or two)';
+    try { await api(B('/review'), { json: { year } }); await checkPanel(box, opts); toast('Claude finished checking. Fix what you agree with.'); }
+    catch (err) { toast(err.message); e.target.disabled = false; e.target.textContent = rev ? 'Check again' : 'Have Claude check everything'; }
+  });
+  $$('[data-move]', box).forEach(b => b.onclick = async () => {
+    const i = Number(b.closest('li').dataset.i), f = rev.findings[i];
+    b.disabled = true;
+    try {
+      await api(B('/transactions/bulk'), { json: { ids: f.ids, category: f.suggested, learn: false } });
+      await mark(i, 'fixed');
+      toast(`Moved ${f.count.toLocaleString()} to ${f.suggested}. Undo it from History if that was wrong.`);
+      await opts.reload?.(); await checkPanel(box, opts); needs($('#cpaneeds'), opts);
+    } catch (e) { toast(e.message); b.disabled = false; }
+  });
+  $$('[data-mark]', box).forEach(b => b.onclick = async () => {
+    try { await mark(Number(b.closest('li').dataset.i), b.dataset.mark); await checkPanel(box, opts); } catch (e) { toast(e.message); }
   });
 }

@@ -11,7 +11,8 @@ import { OWNER_ITEMS, ITEM_KEYS, FILING, cleanOwnerTax, ownerProgress, ownerChec
 import { can } from '../lib/access.js';
 import { invoiceStatus } from './invoices.js';
 import { writeOff, WRITEOFF_LABELS, OPEN } from '../lib/writeoff.js';
-import { aiEnabled, decideWriteOffs, categorizeWithClaude } from '../lib/ai.js';
+import { aiEnabled, decideWriteOffs, categorizeWithClaude, reviewBooks } from '../lib/ai.js';
+import { buildReview, resolveFinding } from '../lib/review.js';
 import { render1099Page } from '../lib/forms1099.js';
 import { LARGE_CAT, unclearAccount } from '../lib/categorize.js';
 
@@ -117,6 +118,59 @@ export function accountantRoutes(pool, reports, ledger) {
     const rep = await vendors1099(req.book.id, yearOf(req.query.year));
     const [book] = await all('SELECT name, legal_name, address, phone, profile FROM books WHERE id = $1', [req.book.id]);
     res.set('Cache-Control', 'no-store').type('html').send(render1099Page({ book, profile: cleanProfile(book.profile || {}), rep, only: req.query.key ? String(req.query.key) : '' }));
+  });
+
+  // "Have Claude check everything": a CPA-style look over the year for wrong categories, risks,
+  // duplicates and gaps. The last result is kept, so opening the tab again costs nothing.
+  const lastReview = async (bookId, year) => (await all('SELECT data, created_at FROM claude_reviews WHERE book_id = $1 AND year = $2', [bookId, year]))[0];
+  r.get(`${B}/review`, async (req, res) => {
+    const year = yearOf(req.query.year), row = await lastReview(req.book.id, year);
+    res.json({ ai: aiEnabled(), year, review: row ? { ...row.data, at: row.created_at } : null });
+  });
+  r.post(`${B}/review`, async (req, res) => {
+    if (!can(req.role, 'write')) return res.status(403).json({ error: 'Only people who can edit the books can run the check.' });
+    if (!aiEnabled()) return res.status(400).json({ error: 'Claude is not set up on this server. Add ANTHROPIC_API_KEY on Render to turn it on.' });
+    const year = yearOf(req.body?.year), book = req.book, bookId = book.id;
+    const [rows, cats, ready, v99, [b]] = await Promise.all([
+      all(`SELECT id, date::text, description, payee, amount::float, category, account, note FROM transactions
+        WHERE book_id = $1 AND date BETWEEN $2 AND $3 AND NOT voided ORDER BY date`, [bookId, `${year}-01-01`, `${year}-12-31`]),
+      all('SELECT name, kind FROM categories WHERE book_id = $1 ORDER BY sort', [bookId]),
+      readiness(bookId, year, book.kind).catch(() => ({ items: [] })),
+      vendors1099(bookId, year).catch(() => null),
+      all('SELECT name, legal_name, profile FROM books WHERE id = $1', [bookId]),
+    ]);
+    if (!rows.length) return res.status(400).json({ error: `There are no transactions in ${year} to check.` });
+    const profile = cleanProfile(b.profile || {});
+    const kinds = Object.fromEntries(cats.map(c => [c.name, c.kind]));
+    const facts = [
+      `Year: ${year}. Books: ${book.kind === 'personal' ? 'personal' : 'business'}.`,
+      profile.owners.length ? `Owners: ${profile.owners.map(o => `${o.name}${o.pct != null ? ` ${o.pct}%` : ''}`).join(', ')}.` : 'No owners listed in the profile.',
+      `Categories of kind "transfer" (not counted as income or spending): ${cats.filter(c => c.kind === 'transfer').map(c => c.name).join(', ') || 'none'}.`,
+      ...ready.items.filter(i => !i.ok).map(i => `Year-end checklist: ${i.title}${i.detail ? ` (${String(i.detail).slice(0, 200)})` : ''}`),
+      v99 ? `1099s: ${v99.needCount} payee(s) need one; ${v99.missingW9} without a W-9.` : '',
+      profile.notes ? `Owner's notes for the CPA: ${profile.notes.slice(0, 600)}` : '',
+    ].filter(Boolean);
+    const built = buildReview(rows, { kinds, facts });
+    const names = cats.map(c => c.name).filter(c => !['Uncategorized', 'Checks & payments to review', LARGE_CAT].includes(c));
+    const raw = await reviewBooks({ facts: built.facts, lines: built.lines, categories: names,
+      business: { name: b.legal_name || b.name, industry: profile.activity, entity: ENTITIES[profile.entity] || '' } });
+    const byId = new Map(rows.map(t => [t.id, t]));
+    const order = { high: 0, medium: 1, low: 2 };
+    const findings = raw.map(f => resolveFinding(f, built.refs, byId, names)).sort((x, y) => order[x.severity] - order[y.severity]);
+    const data = { findings, checked: rows.length };
+    await pool.query(`INSERT INTO claude_reviews (book_id, year, data) VALUES ($1, $2, $3)
+      ON CONFLICT (book_id, year) DO UPDATE SET data = $3, created_at = now()`, [bookId, year, JSON.stringify(data)]);
+    res.json({ ai: true, year, review: { ...data, at: new Date().toISOString() } });
+  });
+  // Mark a finding fixed or set aside, so the list only shows what's left.
+  r.patch(`${B}/review/:i`, async (req, res) => {
+    if (!can(req.role, 'write')) return res.status(403).json({ error: 'Read-only access.' });
+    const year = yearOf(req.body?.year), i = Number(req.params.i), done = ['fixed', 'dismissed', ''].includes(req.body?.done) ? req.body.done : null;
+    const row = await lastReview(req.book.id, year);
+    if (!row || !row.data.findings?.[i] || done === null) return res.status(404).json({ error: 'Not found' });
+    row.data.findings[i].done = done;
+    await pool.query('UPDATE claude_reviews SET data = $3 WHERE book_id = $1 AND year = $2', [req.book.id, year, JSON.stringify(row.data)]);
+    res.json({ ok: true });
   });
 
   const sheet1099 = (rep, rows, cols) => ({ name: `1099s ${rep.year}`, rows,
