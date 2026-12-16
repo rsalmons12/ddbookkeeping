@@ -136,6 +136,14 @@ function renderSuspect() {
       } catch (e) { toast(e.message); }
     },
     show: (list, label) => { S.only = new Set(list.map(t => t.id)); S.onlyLabel = label; S.lim = 500; render(); $('#txsec').scrollIntoView({ behavior: 'smooth' }); },
+    // Switch lines between money in and money out (the gap finder's fix). Undo puts them back.
+    flip: async list => {
+      try {
+        for (const t of list) await api(B(`/transactions/${t.id}`), { method: 'PATCH', json: { flip: true } });
+        await load(); yearend.updateTab();
+        toast(`Switched ${list.length === 1 ? 'it' : `${list.length} lines`}. Undo it from History if that was wrong.`);
+      } catch (e) { toast(e.message); }
+    },
     remove: async list => {
       const ids = list.map(t => t.id), before = snapshot(ids);
       try {

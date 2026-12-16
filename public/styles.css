@@ -542,3 +542,8 @@ table.owneritems td:nth-child(3){width:170px}
 .finding .fdone{margin-left:auto;font-weight:600;color:var(--mute)}
 .finding p{margin:6px 0} .finding details{margin:4px 0} .finding summary{cursor:pointer;color:var(--mute)}
 .finding .factions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px}
+/* Statements that don't add up */
+.gaplist{margin:6px 0 0;padding-left:20px;display:grid;gap:10px}
+.gaplist .gnums{color:var(--mute);margin:2px 0}
+.gaplist ul{margin:4px 0;padding-left:18px} .gaplist li li{margin:4px 0}
+.gaplist .gline{font-weight:600;color:var(--ink, inherit)}
