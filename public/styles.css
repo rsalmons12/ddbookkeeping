@@ -547,3 +547,6 @@ table.owneritems td:nth-child(3){width:170px}
 .gaplist .gnums{color:var(--mute);margin:2px 0}
 .gaplist ul{margin:4px 0;padding-left:18px} .gaplist li li{margin:4px 0}
 .gaplist .gline{font-weight:600;color:var(--ink, inherit)}
+/* Claude bar on the Overview */
+.claudebar h2{margin:0 0 4px} .claudebar p{margin:4px 0 10px}
+.claudebar.warn{border-left:5px solid #d9452b;background:#fff6f4}

@@ -30,3 +30,22 @@ export function diagnose(check, lines, { card = false } = {}) {
   out.extra = lines.filter(t => near(s * t.amount, -gap)).slice(0, 3);
   return out;
 }
+
+// What a line's own wording says about its direction: 'in', 'out', or null when it doesn't
+// clearly say. Only strong words count: this bank prints a bare "DEBIT" even on money received.
+const IN_WORDS = /\b(incoming|deposit|deposited|credit|refund|ref|reversal|zelle from|transfer from|wire from|payment received|interest paid)\b/;
+const OUT_WORDS = /\b(outgoing|purchase|purch|withdrawal|pmt|paymt|payment to|zelle to|transfer to|wire to|check \d+|fee|bill pay)\b/;
+export function wordingSays(description) {
+  const d = String(description || '').toLowerCase().replace(/credit card/g, ' ').replace(/[^a-z0-9 ]+/g, ' ');
+  const i = IN_WORDS.test(d), o = OUT_WORDS.test(d);
+  return i && !o ? 'in' : o && !i ? 'out' : null;
+}
+
+// A line safe to switch without asking: the statement adds up exactly once it is switched,
+// it is the only line that does that, and its own wording says the other direction too.
+export function sureFlip(check, lines, opts) {
+  const d = diagnose(check, lines, opts);
+  if (!d || d.flip.length !== 1 || d.flip[0].length !== 1) return null;
+  const t = d.flip[0][0], says = wordingSays(t.description);
+  return (says === 'in' && t.amount < 0) || (says === 'out' && t.amount > 0) ? t : null;
+}

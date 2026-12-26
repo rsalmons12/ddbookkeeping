@@ -88,6 +88,7 @@ test('reports', { skip }, async () => {
   assert.ok(pnl.totals.expenses.total > 0);
   assert.equal(pnl.totals.net.total, Math.round((pnl.totals.income.total - pnl.totals.expenses.total) * 100) / 100);
   assert.ok(!pnl.expenses.some(c => c.name === 'Transfers'), 'transfers excluded');
+  assert.ok(pnl.expenses.every(c => c.total >= 0 || !/Uncategorized|to review|to sort/.test(c.name)), 'money in waiting to be sorted is never a negative expense');
   const csv = await a(`/api/b/${S.book}/reports/pnl?from=2000-01-01&to=2100-12-31&by=quarter&format=csv`);
   assert.match(csv.data, /Net profit/);
   const tax = (await a(`/api/b/${S.book}/reports/tax?year=2026`)).data;
@@ -456,6 +457,8 @@ test('1099s and the year-end package', { skip }, async () => {
   const rv = (await a(`${B}/review?year=2026`)).data;
   assert.equal(rv.review, null);
   if (!rv.ai) assert.match((await a(`${B}/review`, { json: { year: 2026 } })).data.error, /ANTHROPIC_API_KEY/);
+  if (!rv.ai) assert.match((await a(`${B}/autopilot`, { method: 'POST' })).data.error, /ANTHROPIC_API_KEY/, 'Let Claude do it says plainly when Claude is off');
+  assert.equal((await a(`${B}/data`)).data.aiProblem, null);
 
   // The printable 1099s: address and only the last 4 of the tax ID are kept
   assert.equal((await a(`${B}/vendors`, { json: { key: 'joe electric', address: '12 Main St\nBoston, MA 02101', tin: '123-45-6789', tin_kind: 'ssn' } })).status, 200);

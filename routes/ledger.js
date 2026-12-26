@@ -7,7 +7,7 @@ import { tx } from '../lib/db.js';
 import { need } from '../lib/access.js';
 import { categorizeFor, merchantKey, namesSomeone, paymentKey, normalize, notOwnCheck, resolveCategory, LARGE, LARGE_CAT, accountFromFile, unclearAccount } from '../lib/categorize.js';
 import { parseCSVText, parseRows, parseOFX, parsePDFLines, xlsxToRows, pdfToLines, guessFlip, balanceCheck, statementInfo } from '../lib/parse.js';
-import { aiEnabled, extractFromPDF, categorizeWithClaude, decideWriteOffs } from '../lib/ai.js';
+import { aiEnabled, aiProblem, extractFromPDF, categorizeWithClaude, decideWriteOffs } from '../lib/ai.js';
 import { sendXLSX } from '../lib/table.js';
 import { writeOff } from '../lib/writeoff.js';
 
@@ -175,7 +175,7 @@ export function ledgerRoutes(pool, loadBook) {
     for (const i of imports) { i.check = balanceCheck(i.stated, i.skipped && i.read_net !== null ? i.read_net : i.net); delete i.stated; delete i.read_net; delete i.net; }
     const catOf = Object.fromEntries(cats.map(c => [c.name, c]));
     for (const t of transactions) { const who = t.amount < 0 && paymentKey(t.description); if (who) t.who = who; t.files = files[t.id] || 0; t.wo = writeOff(t, catOf[t.category], req.book.kind); delete t.wo_decision; }
-    res.json({ ai: aiEnabled(), categories: cats, rules, imports, transactions, contractors });
+    res.json({ ai: aiEnabled(), aiProblem: aiProblem(), categories: cats, rules, imports, transactions, contractors });
   });
 
   // Step 1: read statement files and show what was found.
@@ -434,8 +434,9 @@ export function ledgerRoutes(pool, loadBook) {
   const noWords = d => !/[a-z]{2,}/i.test(String(d).replace(/\b(check|chk)\b/gi, '')) && !/^(check|chk)\s*#?\s*\d+$/i.test(String(d).trim());
   const unclear = a => !/[a-z]/i.test(a) || accountFromFile(a) === 'Bank account' && a !== 'Bank account';
 
-  r.post(`${B}/repair`, async (req, res) => {
-    const bookId = req.book.id;
+  // Fix my books: read kept PDF statements again (with Claude when it's on), split checks run
+  // together, drop balance lines and lines imported twice. Also run by "Let Claude do it".
+  async function repairBooks(bookId) {
     const [rules, names] = await Promise.all([orderedRules(bookId), categoryNames(bookId)]);
     const [bk] = await all('SELECT closed_through::text AS closed FROM books WHERE id = $1', [bookId]);
     const open = t => !bk.closed || t.date > bk.closed;
@@ -472,7 +473,9 @@ export function ledgerRoutes(pool, loadBook) {
       const net = list => list.reduce((a, t) => a + t.amount, 0);
       const stated = parsed.stated || imp.stated;
       const before = balanceCheck(stated, net(old)), after = balanceCheck(stated, net(rows));
-      const better = after ? !before || after.off <= before.off : old.some(t => noWords(t.description));
+      // Only replace what's in the books with a reading that is provably no worse: it balances
+      // against the statement, or comes strictly closer than the old lines did.
+      const better = after ? after.ok || !before || after.off < before.off : old.some(t => noWords(t.description));
       if (!better || (!gone.length && !fresh.length)) {
         if (parsed.stated) await pool.query('UPDATE imports SET stated = $2 WHERE id = $1', [imp.id, parsed.stated]);
         continue;
@@ -529,8 +532,10 @@ export function ledgerRoutes(pool, loadBook) {
     out.dups = copies.length;
 
     const accounts = Object.entries(per).filter(([a]) => unclear(a)).map(([name]) => ({ name, n: txs.filter(t => t.account === name && !copies.includes(t)).length })).filter(a => a.n);
-    res.json({ ...out, unclear: accounts, removed, added });
-  });
+    return { ...out, unclear: accounts, removed, added };
+  }
+  r.repair = repairBooks;
+  r.post(`${B}/repair`, async (req, res) => res.json(await repairBooks(req.book.id)));
 
   // Rename an account (or fold it into another one). Lines already in the other account are not doubled.
   r.post(`${B}/accounts/rename`, async (req, res) => {
@@ -624,6 +629,29 @@ export function ledgerRoutes(pool, loadBook) {
     catch (e) { console.error(e); return res.status(502).json({ error: 'Claude request failed. Try again in a minute.' }); }
   });
 
+  // What Claude needs to sort like this owner: the business, and how the owner already files things.
+  async function sortingContext(bookId) {
+    const [[b], manual, own] = await Promise.all([
+      all('SELECT name, legal_name, profile FROM books WHERE id = $1', [bookId]),
+      all(`SELECT description, payee, category FROM transactions WHERE book_id = $1 AND source = 'manual' AND NOT voided
+        AND category NOT IN ('Uncategorized', 'Checks & payments to review', '${LARGE_CAT}') ORDER BY date DESC LIMIT 5000`, [bookId]),
+      all(`SELECT pattern, category FROM rules WHERE book_id = $1 AND origin = 'you' ORDER BY id`, [bookId]),
+    ]);
+    const p = b?.profile || {};
+    const tally = new Map();
+    for (const t of manual) {
+      const k = merchantKey(t.payee || t.description);
+      if (!k || k.length < 3) continue;
+      const m = tally.get(k) || new Map();
+      m.set(t.category, (m.get(t.category) || 0) + 1);
+      tally.set(k, m);
+    }
+    const examples = [...tally.entries()].map(([k, m]) => { const [c, n] = [...m.entries()].sort((x, y) => y[1] - x[1])[0]; return [k, c, n]; })
+      .sort((x, y) => y[2] - x[2]).slice(0, 150).map(([k, c]) => [k, c]);
+    return { business: { name: b?.legal_name || b?.name, industry: p.activity, entity: p.entity, notes: p.notes }, examples, rules: own.map(r => [r.pattern, r.category]) };
+  }
+  r.sortingContext = sortingContext;
+
   async function sortWithClaude(book) {
     const bookId = book.id;
     const todo = await all(`SELECT id, description, amount FROM transactions WHERE book_id = $1 AND source NOT IN ('manual', 'final') AND NOT voided
@@ -636,12 +664,21 @@ export function ledgerRoutes(pool, loadBook) {
     const uniq = [...byKey.values()].slice(0, 600);
     if (!uniq.length) return { sorted: 0, rules: 0 };
     const names = (await categoryNames(bookId)).filter(c => c !== 'Checks & payments to review' && c !== LARGE_CAT);
-    const cats = await categorizeWithClaude(uniq, names, book.kind);
-    const keep = uniq.map((u, i) => [u.key, cats[i]]).filter(([k, c]) => c && k.length >= 3);
+    const cats = await categorizeWithClaude(uniq, names, book.kind, await sortingContext(bookId));
+    // Only what Claude is sure of gets filed; the rest stays to review, with Claude's guess shown.
+    const keep = uniq.map((u, i) => [u.key, cats[i]?.sure ? cats[i].category : null]).filter(([k, c]) => c && k.length >= 3);
+    const unsure = uniq.map((u, i) => [u.key, cats[i] && !cats[i].sure ? cats[i].category : null]).filter(([, c]) => c);
     const ins = keep.length ? await pool.query(
       `INSERT INTO rules (book_id, pattern, category, origin) SELECT $1, p, c, 'claude'
        FROM unnest($2::text[], $3::text[]) AS v(p, c) ON CONFLICT DO NOTHING`, [bookId, keep.map(k => k[0]), keep.map(k => k[1])]) : { rowCount: 0 };
     await refile(bookId);
+    if (unsure.length) {
+      const guessOf = new Map(unsure);
+      const ids = [], gs = [];
+      for (const t of todo) { const g = guessOf.get(merchantKey(t.description)); if (g) { ids.push(t.id); gs.push(g); } }
+      if (ids.length) await pool.query(`UPDATE transactions t SET guess = v.g FROM unnest($2::text[], $3::text[]) AS v(id, g)
+        WHERE t.book_id = $1 AND t.id = v.id AND t.category = 'Uncategorized'`, [bookId, ids, gs]);
+    }
     const { rows: [{ n }] } = await pool.query("SELECT COUNT(*)::int n FROM transactions WHERE book_id = $1 AND category = 'Uncategorized'", [bookId]);
     return { sorted: Math.max(0, todo.length - n), rules: ins.rowCount };
   }

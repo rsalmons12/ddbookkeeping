@@ -11,7 +11,9 @@ import { OWNER_ITEMS, ITEM_KEYS, FILING, cleanOwnerTax, ownerProgress, ownerChec
 import { can } from '../lib/access.js';
 import { invoiceStatus } from './invoices.js';
 import { writeOff, WRITEOFF_LABELS, OPEN } from '../lib/writeoff.js';
-import { aiEnabled, decideWriteOffs, categorizeWithClaude, reviewBooks } from '../lib/ai.js';
+import { aiEnabled, aiReady, decideWriteOffs, categorizeWithClaude, reviewBooks } from '../lib/ai.js';
+import { balanceCheck } from '../lib/parse.js';
+import { sureFlip, isCard } from '../public/gap.js';
 import { buildReview, resolveFinding } from '../lib/review.js';
 import { render1099Page } from '../lib/forms1099.js';
 import { LARGE_CAT, unclearAccount } from '../lib/categorize.js';
@@ -386,12 +388,10 @@ export function accountantRoutes(pool, reports, ledger) {
 
   // "Finish it for me": Claude sorts what's left in the year and decides every open write-off question.
   // Bank checks with no payee can't be sorted by anyone but the owner; they're left in the list.
-  r.post(`${B}/yearend/finish`, async (req, res) => {
-    if (!aiEnabled()) return res.status(400).json({ error: 'Claude is not set up on this server. Add ANTHROPIC_API_KEY on Render to turn it on.' });
-    const year = yearOf(req.body?.year), from = `${year}-01-01`, to = `${year}-12-31`;
-    const book = req.book, bookId = book.id;
-    const [b] = await all('SELECT closed_through::text AS closed FROM books WHERE id = $1', [bookId]);
-    if (b.closed && b.closed >= to) return res.status(409).json({ error: `${year} is closed. Reopen it first.` });
+  // Claude sorts what's left in a year and decides its write-off questions. `upTo` leaves
+  // anything that size or bigger for the owner (used by "Let Claude do it").
+  async function finishYear(book, year, { upTo = Infinity } = {}) {
+    const from = `${year}-01-01`, to = `${year}-12-31`, bookId = book.id;
     // 1. Whatever rules and keywords couldn't place.
     const sorted = await ledger.sortWithClaude(book).catch(e => { console.error(e); return { sorted: 0 }; });
     // 2. Large items and named payments still waiting in a bucket: Claude picks the final category.
@@ -399,16 +399,21 @@ export function accountantRoutes(pool, reports, ledger) {
       .filter(c => !['Checks & payments to review', LARGE_CAT, 'Uncategorized'].includes(c));
     const waiting = await all(`SELECT id, description, payee, amount::float, guess, check_no FROM transactions WHERE book_id = $1 AND date BETWEEN $2 AND $3 AND NOT voided
       AND category IN ('Uncategorized', 'Checks & payments to review', '${LARGE_CAT}')`, [bookId, from, to]);
-    const canSort = waiting.filter(t => t.payee || !checkNumber(t.description));
-    let placed = 0;
+    const canSort = waiting.filter(t => (t.payee || !checkNumber(t.description)) && Math.abs(t.amount) < upTo);
+    const tooBig = waiting.filter(t => Math.abs(t.amount) >= upTo).length;
+    let placed = 0, unsure = 0;
     if (canSort.length) {
-      const cats = await categorizeWithClaude(canSort.map(t => ({ amount: t.amount, description: `${t.payee ? `${t.payee} / ` : ''}${t.description}${t.guess && t.guess !== 'Uncategorized' ? ` (Ledger's guess: ${t.guess})` : ''}` })), names, 'business');
+      const cats = await categorizeWithClaude(canSort.map(t => ({ amount: t.amount, description: `${t.payee ? `${t.payee} / ` : ''}${t.description}${t.guess && t.guess !== 'Uncategorized' ? ` (Ledger's guess: ${t.guess})` : ''}` })), names, 'business', await ledger.sortingContext(bookId));
       const ids = [], cs = [];
-      canSort.forEach((t, i) => { if (cats[i]) { ids.push(t.id); cs.push(cats[i]); } });
+      // File what Claude is sure of; show its guess on the rest for the owner to confirm.
+      const gids = [], gs = [];
+      canSort.forEach((t, i) => { if (cats[i]?.sure) { ids.push(t.id); cs.push(cats[i].category); } else if (cats[i]) { gids.push(t.id); gs.push(cats[i].category); } });
       if (ids.length) {
         await pool.query(`UPDATE transactions t SET category = v.c, source = 'final' FROM unnest($2::text[], $3::text[]) AS v(id, c) WHERE t.book_id = $1 AND t.id = v.id`, [bookId, ids, cs]);
         placed = ids.length;
       }
+      if (gids.length) await pool.query(`UPDATE transactions t SET guess = v.g FROM unnest($2::text[], $3::text[]) AS v(id, g) WHERE t.book_id = $1 AND t.id = v.id`, [bookId, gids, gs]);
+      unsure = gids.length;
     }
     // 3. Every open write-off question.
     const wo = await writeOffs(book, year);
@@ -425,8 +430,58 @@ export function accountantRoutes(pool, reports, ledger) {
       }
     }
     const after = await readiness(bookId, year, book.kind);
-    const unnamed = waiting.length - canSort.length;
-    res.json({ sorted: (sorted.sorted || 0) + placed, decided, unnamedChecks: unnamed, stage: after.stage, percent: after.percent, left: after.left });
+    const unnamed = waiting.length - canSort.length - tooBig;
+    return { sorted: (sorted.sorted || 0) + placed, unsure, decided, unnamedChecks: unnamed, tooBig, stage: after.stage, percent: after.percent, left: after.left };
+  }
+  r.post(`${B}/yearend/finish`, async (req, res) => {
+    if (!aiEnabled()) return res.status(400).json({ error: 'Claude is not set up on this server. Add ANTHROPIC_API_KEY on Render to turn it on.' });
+    const year = yearOf(req.body?.year);
+    const [b] = await all('SELECT closed_through::text AS closed FROM books WHERE id = $1', [req.book.id]);
+    if (b.closed && b.closed >= `${year}-12-31`) return res.status(409).json({ error: `${year} is closed. Reopen it first.` });
+    res.json(await finishYear(req.book, year));
+  });
+
+  // "Let Claude do it": the whole job in one click. Claude reads the statements again, sorts
+  // everything under $25,000, decides the write-off questions in every open year, then checks
+  // the latest year for anything that still looks wrong. It is one change in History.
+  r.post(`${B}/autopilot`, async (req, res) => {
+    if (!can(req.role, 'write')) return res.status(403).json({ error: 'Only people who can edit the books can do this.' });
+    if (!aiEnabled()) return res.status(400).json({ error: 'Claude is not set up on this server. Add ANTHROPIC_API_KEY on Render to turn it on.' });
+    const book = req.book, bookId = book.id, BIG = 25000;
+    await aiReady();                                  // stop early, with a clear reason, if Claude can't answer
+    const fixed = await ledger.repair(bookId);
+    const [b] = await all('SELECT closed_through::text AS closed FROM books WHERE id = $1', [bookId]);
+    // Money in vs. money out: switch a line only when the statement then adds up exactly AND the
+    // line's own wording says so. Anything less certain is left in the list for the owner.
+    let switched = 0;
+    const imps = await all('SELECT id, account, stated, skipped FROM imports WHERE book_id = $1 AND stated IS NOT NULL AND NOT (skipped > 0)', [bookId]);
+    for (const imp of imps) {
+      for (let pass = 0; pass < 5; pass++) {
+        const lines = await all('SELECT id, date::text, description, amount::float, source FROM transactions WHERE book_id = $1 AND import_id = $2 AND NOT voided', [bookId, imp.id]);
+        const check = balanceCheck(imp.stated, lines.reduce((a, t) => a + t.amount, 0));
+        if (!check || check.ok) break;
+        const t = sureFlip(check, lines, { card: isCard(imp.account) });
+        if (!t || (b.closed && t.date <= b.closed)) break;
+        await pool.query(`UPDATE transactions SET amount = -amount,
+          category = CASE WHEN source IN ('manual', 'final') THEN category ELSE 'Uncategorized' END,
+          source = CASE WHEN source IN ('manual', 'final') THEN source ELSE 'auto' END, guess = NULL
+          WHERE book_id = $1 AND id = $2`, [bookId, t.id]);
+        switched++;
+      }
+    }
+    if (switched) await ledger.sortWithClaude(book).catch(e => console.error(e));
+    const years = (await all(`SELECT DISTINCT EXTRACT(YEAR FROM date)::int AS y FROM transactions WHERE book_id = $1 AND NOT voided ORDER BY y`, [bookId]))
+      .map(r => String(r.y)).filter(y => !b.closed || b.closed < `${y}-12-31`);
+    const done = { sorted: 0, unsure: 0, decided: 0, unnamedChecks: 0, tooBig: 0 };
+    for (const y of years) {
+      const x = await finishYear(book, y, { upTo: BIG });
+      for (const k of Object.keys(done)) done[k] += x[k] || 0;
+    }
+    // Statements that still don't add up after the re-read.
+    const sums = await all(`SELECT i.stated, i.skipped, i.read_net::float AS read_net, COALESCE(SUM(t.amount), 0)::float AS net FROM imports i
+      LEFT JOIN transactions t ON t.import_id = i.id AND t.book_id = i.book_id WHERE i.book_id = $1 GROUP BY i.id`, [bookId]);
+    const offLeft = sums.filter(i => { const c = balanceCheck(i.stated, i.skipped && i.read_net !== null ? i.read_net : i.net); return c && !c.ok; }).length;
+    res.json({ reread: fixed.reread, switched, removed: fixed.removed.length, junk: fixed.junk, dups: fixed.dups, years, ...done, offLeft, big: BIG });
   });
 
   // The owner's own answer to "is this a write-off?" (or clear it to go back to Ledger's first answer).

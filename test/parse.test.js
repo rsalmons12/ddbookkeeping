@@ -149,7 +149,12 @@ test('cashier\'s checks, money orders, check orders and returned checks', () => 
   assert.equal(f('CHECK ORDER', -35), 'Bank fees');
   assert.equal(f('CHECK PRINTING CHARGE', -42), 'Bank fees');
   assert.equal(f('RETURNED CHECK 4411', -750), 'Uncategorized');
-  assert.equal(f('MOBILE CHECK DEPOSIT', 2500), 'Sales');
+  // A deposit that doesn't say who paid isn't known to be a sale: it waits to be sorted.
+  assert.equal(f('MOBILE CHECK DEPOSIT', 2500), 'Uncategorized');
+  assert.equal(f('DEPOSIT', 1200), 'Uncategorized');
+  assert.equal(f('AMAZON REFUND', 40), 'Uncategorized', 'a refund offsets what it refunds');
+  assert.equal(f('CUSTOMER DEPOSIT INV 1042', 900), 'Sales');
+  assert.equal(f('INTEREST PAID', 3.12), 'Other income');
   // No section heading: the wording decides the sign.
   const { rows } = parsePDFLines(['08/01 MONEY ORDER 300.00', '08/02 RETURNED CHECK 4411 750.00', '08/03 DEPOSITED ITEM RETURNED 750.00',
     '08/04 RETURNED ITEM FEE 12.00', '08/05 MOBILE CHECK DEPOSIT 2,500.00']);

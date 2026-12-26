@@ -51,7 +51,7 @@ function render() {
   $('#period').hidden = !has;
   renderPeriod(); renderDropSide();
   if (!has) return;
-  renderSummary(); renderSuspect(); renderReview(); renderMonthTable(); renderBuckets(); drawChart(); renderFilters(); renderTable(); renderAdmin();
+  renderSummary(); renderClaude(); renderSuspect(); renderReview(); renderMonthTable(); renderBuckets(); drawChart(); renderFilters(); renderTable(); renderAdmin();
 }
 
 function renderPeriod() {
@@ -98,6 +98,42 @@ function renderSummary() {
     <div class="kpi"><div class="l">To review</div><div class="v">${todo}</div>${todo ? `<button id="showunc">Review them</button>` : '<span class="d">All filed</span>'}</div>`;
   const b = $('#showunc');
   if (b) b.onclick = () => $('#review').scrollIntoView({ behavior: 'smooth' });
+}
+
+// Claude does the work: one button runs everything, and the page says plainly when Claude
+// isn't answering (Ledger then falls back to simple rules, which leaves far more for you).
+function renderClaude() {
+  const el = $('#claudebar'), d = S.data, edit = can('write');
+  const waiting = d.transactions.filter(t => ['Uncategorized', 'Checks & payments to review', 'Large items to sort'].includes(t.category)).length;
+  const off = d.imports.filter(i => i.check && !i.check.ok).length;
+  if (!d.transactions.length) { el.hidden = true; return; }
+  el.hidden = false;
+  if (!d.ai || d.aiProblem) {
+    el.innerHTML = `<div class="panel claudebar warn"><h2>Claude isn’t doing the work right now</h2>
+      <p>${d.ai ? `<b>${esc(d.aiProblem)}</b>` : 'Claude isn’t set up: add <b>ANTHROPIC_API_KEY</b> on Render.'}
+      Until it’s fixed, Ledger reads statements and sorts with simple rules, which is why so much is landing on you${waiting || off ? ` (${[waiting && `${waiting.toLocaleString()} to sort`, off && `${off} statement${off === 1 ? '' : 's'} that don’t add up`].filter(Boolean).join(', ')})` : ''}.</p>
+      ${d.ai && edit ? '<button class="btn" id="autopilot">Try again: let Claude do it</button>' : ''}</div>`;
+  } else {
+    el.innerHTML = `<div class="panel claudebar"><h2>${waiting || off ? 'Let Claude do the work' : 'Claude is on'}</h2>
+      <p>${waiting || off ? `${[waiting && `${waiting.toLocaleString()} transaction${waiting === 1 ? '' : 's'} to sort`, off && `${off} statement${off === 1 ? '' : 's'} that don’t add up`].filter(Boolean).join(' and ')}. ` : ''}
+      Claude reads every statement again and keeps a reading only if it balances, sorts everything under $25,000, and decides the write-off questions. Anything $25,000 or more stays for you.
+      It’s one change: <b>History → Undo</b> puts it all back.</p>
+      ${edit ? `<button class="btn ${waiting || off ? 'primary' : 'ghost'}" id="autopilot">Let Claude do it</button>` : ''}</div>`;
+  }
+  $('#autopilot')?.addEventListener('click', async e => {
+    const b = e.target; b.disabled = true; b.textContent = 'Claude is working… (this can take a few minutes)';
+    try {
+      const r = await api(B('/autopilot'), { method: 'POST' });
+      await load(); yearend.updateTab();
+      const parts = [r.reread && `re-read ${r.reread} statement${r.reread === 1 ? '' : 's'} so they balance`,
+        r.switched && `switched ${r.switched} line${r.switched === 1 ? '' : 's'} between money in and out (each one makes its statement add up and says so in its wording)`,
+        r.sorted && `sorted ${r.sorted.toLocaleString()} it was sure of`, r.unsure && `left ${r.unsure} it wasn’t sure of as suggestions for you`,
+        r.decided && `decided ${r.decided.toLocaleString()} write-off question${r.decided === 1 ? '' : 's'}`, (r.junk + r.dups) && `removed ${r.junk + r.dups} bad or doubled line${r.junk + r.dups === 1 ? '' : 's'}`].filter(Boolean);
+      const left = [r.tooBig && `${r.tooBig} item${r.tooBig === 1 ? '' : 's'} of $25,000+ for you to file`, r.unnamedChecks && `${r.unnamedChecks} check${r.unnamedChecks === 1 ? '' : 's'} with no payee`,
+        r.offLeft && `${r.offLeft} statement${r.offLeft === 1 ? '' : 's'} still off (see below)`].filter(Boolean);
+      toast(`Claude ${parts.length ? parts.join(', ') : 'found nothing to change'}.${left.length ? ` Left for you: ${left.join('; ')}.` : ''} Undo it from History if anything looks wrong.`, [], 30000);
+    } catch (err) { toast(err.message); await load().catch(() => {}); }
+  });
 }
 
 function renderSuspect() {

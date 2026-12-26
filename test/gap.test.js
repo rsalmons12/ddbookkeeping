@@ -44,3 +44,25 @@ test('a checking deposit read as money out is blamed, not a purchase that would 
   assert.equal(d.off, 2400);
   assert.deepEqual(d.flip.map(p => p.map(x => x.id)), [['dep']]);
 });
+
+import { wordingSays, sureFlip } from '../public/gap.js';
+test('what the wording says about direction', () => {
+  const cases = {
+    'WIRE TRANSFER INCOMING, 1/MASSACHUSETTS IOLTA TRUST ACCOUNT': 'in', 'DEPOSIT': 'in', 'DEBIT CARD CREDIT, AUT 082325 VISA DDA REF': 'in',
+    'ZELLE FROM JOHN SMITH': 'in', 'MOBILE CHECK DEPOSIT': 'in',
+    'DEBIT POS AP, AUT 082325 DDA PURCHASE AP': 'out', 'WIRE TRANSFER OUTGOING, KA Management Inc': 'out', 'CCD DEBIT, ALLY ALLY PAYMT 228470162093': 'out',
+    'DBCRD PMT AP, AUT 103025 VISA DDA PUR AP': 'out', 'ZELLE TO 8325551234': 'out', 'CHECK 1042': 'out', 'WIRE TRANSFER FEE': 'out',
+    'DEBIT': null, 'CHASE CREDIT CARD PAYMENT': null, 'RETURNED ITEM': null, 'HOME DEPOT 4411': null,
+  };
+  for (const [d, want] of Object.entries(cases)) assert.equal(wordingSays(d), want, d);
+});
+test('a line is switched without asking only when the balance and the wording agree', () => {
+  const dep = { id: 'dep', amount: -1200, description: 'DEPOSIT' }, hd = { id: 'hd', amount: -85.2, description: 'HOME DEPOT 4411 PURCHASE' };
+  const check = balanceCheck({ begin: 5000, end: 6114.8 }, -1285.2);
+  assert.equal(sureFlip(check, [dep, hd])?.id, 'dep');
+  // Same numbers, but the line's wording says money out: the balance alone isn't enough.
+  const odd = { id: 'x', amount: -1200, description: 'WIRE TRANSFER OUTGOING' };
+  assert.equal(sureFlip(check, [odd, hd]), null);
+  // A bare DEBIT doesn't say: leave it for the owner.
+  assert.equal(sureFlip(check, [{ id: 'y', amount: -1200, description: 'DEBIT' }, hd]), null);
+});
