@@ -14,6 +14,7 @@ import { checksRoutes } from './routes/checks.js';
 import { squareRoutes, startSquareSync } from './routes/square.js';
 import { accountantRoutes } from './routes/accountant.js';
 import { historyRoutes } from './lib/history.js';
+import { jobRoutes } from './lib/jobs.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pub = path.join(here, 'public');
@@ -47,6 +48,7 @@ export function createApp(pool) {
   // Every /api/b/:bookId/... route: must be a member; changes need bookkeeper or above.
   const pass = (req, res, next) => next();
   app.use('/api/b/:bookId', loadBook(pool));
+  app.use(jobRoutes()); // long Claude jobs answer at once and finish in the background
   app.use(historyRoutes(pool)); // records every change, so it can be undone
 
   const ledger = ledgerRoutes(pool, pass);

@@ -108,6 +108,15 @@ function renderClaude() {
   const off = d.imports.filter(i => i.check && !i.check.ok).length;
   if (!d.transactions.length) { el.hidden = true; return; }
   el.hidden = false;
+  // A Claude job still running (started before a reload, or from another device): say so, and
+  // refresh the page when it's done.
+  const job = (d.jobs || [])[0];
+  if (job && !S.waitingJob) {
+    const names = { '/autopilot': 'Let Claude do it', '/repair': 'Fix my books', '/yearend/finish': 'Have Claude finish', '/review': 'Claude’s check', '/ai/sort': 'Claude sorting' };
+    el.innerHTML = `<div class="panel claudebar"><h2>Claude is working…</h2><p><b>${esc(names[job.path] || 'A Claude job')}</b> started ${job.seconds < 90 ? 'just now' : `${Math.round(job.seconds / 60)} minutes ago`}. You can leave this page; the work keeps going. This updates by itself when it’s done.</p></div>`;
+    clearTimeout(S.jobPoll); S.jobPoll = setTimeout(() => load().catch(() => {}), 5000);
+    return;
+  }
   if (!d.ai || d.aiProblem) {
     el.innerHTML = `<div class="panel claudebar warn"><h2>Claude isn’t doing the work right now</h2>
       <p>${d.ai ? `<b>${esc(d.aiProblem)}</b>` : 'Claude isn’t set up: add <b>ANTHROPIC_API_KEY</b> on Render.'}
@@ -121,9 +130,11 @@ function renderClaude() {
       ${edit ? `<button class="btn ${waiting || off ? 'primary' : 'ghost'}" id="autopilot">Let Claude do it</button>` : ''}</div>`;
   }
   $('#autopilot')?.addEventListener('click', async e => {
-    const b = e.target; b.disabled = true; b.textContent = 'Claude is working… (this can take a few minutes)';
+    const b = e.target; b.disabled = true; b.textContent = 'Claude is working… (this can take several minutes; you can leave the page)';
+    const tick = ev => { if (ev.detail.path === '/autopilot') b.textContent = `Claude is working… ${Math.floor(ev.detail.seconds / 60)}:${String(ev.detail.seconds % 60).padStart(2, '0')} (you can leave the page)`; };
+    addEventListener('ledger:job', tick); S.waitingJob = true;
     try {
-      const r = await api(B('/autopilot'), { method: 'POST' });
+      const r = await api(B('/autopilot'), { method: 'POST' }).finally(() => { removeEventListener('ledger:job', tick); S.waitingJob = false; });
       await load(); yearend.updateTab();
       const parts = [r.reread && `re-read ${r.reread} statement${r.reread === 1 ? '' : 's'} so they balance`,
         r.switched && `switched ${r.switched} line${r.switched === 1 ? '' : 's'} between money in and out (each one makes its statement add up and says so in its wording)`,

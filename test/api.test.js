@@ -35,6 +35,17 @@ function client() {
     if (set) cookie = set.split(';')[0];
     const buf = Buffer.from(await res.arrayBuffer());
     let data; try { data = JSON.parse(buf.toString()); } catch { data = buf.toString(); }
+    // A long job answers 202 at once; wait for its result, as the page does.
+    if (res.status === 202 && data?.job === 'running') {
+      const m = path.match(/^(\/api\/b\/[^/]+)(\/[^?]*)/);
+      for (let i = 0; i < 600; i++) {
+        await new Promise(r => setTimeout(r, 50));
+        const s = await (await fetch(`${base}${m[1]}/job?path=${encodeURIComponent(m[2])}`, { headers: { cookie } })).json();
+        if (s.job === 'done') return { status: s.status, data: s.body, headers: res.headers, buf, job: true };
+        if (s.job === 'gone') return { status: 500, data: { error: 'job gone' }, headers: res.headers, buf };
+      }
+      throw new Error('job never finished: ' + path);
+    }
     return { status: res.status, data, headers: res.headers, buf };
   };
 }
@@ -458,6 +469,10 @@ test('1099s and the year-end package', { skip }, async () => {
   assert.equal(rv.review, null);
   if (!rv.ai) assert.match((await a(`${B}/review`, { json: { year: 2026 } })).data.error, /ANTHROPIC_API_KEY/);
   if (!rv.ai) assert.match((await a(`${B}/autopilot`, { method: 'POST' })).data.error, /ANTHROPIC_API_KEY/, 'Let Claude do it says plainly when Claude is off');
+  const fx = await a(`${B}/repair`, { method: 'POST' });
+  assert.equal(fx.status, 200); assert.equal(fx.job, true, 'Fix my books runs in the background');
+  assert.ok(fx.data._change || fx.data.reread !== undefined, 'and its answer comes back whole');
+  assert.equal((await a(`${B}/data`)).data.jobs.length, 0, 'no job left running');
   assert.equal((await a(`${B}/data`)).data.aiProblem, null);
 
   // The printable 1099s: address and only the last 4 of the tax ID are kept

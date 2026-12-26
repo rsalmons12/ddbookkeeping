@@ -7,6 +7,7 @@ import { tx } from '../lib/db.js';
 import { need } from '../lib/access.js';
 import { categorizeFor, merchantKey, namesSomeone, paymentKey, normalize, notOwnCheck, resolveCategory, LARGE, LARGE_CAT, accountFromFile, unclearAccount } from '../lib/categorize.js';
 import { parseCSVText, parseRows, parseOFX, parsePDFLines, xlsxToRows, pdfToLines, guessFlip, balanceCheck, statementInfo } from '../lib/parse.js';
+import { runningJobs, asJob } from '../lib/jobs.js';
 import { aiEnabled, aiProblem, extractFromPDF, categorizeWithClaude, decideWriteOffs } from '../lib/ai.js';
 import { sendXLSX } from '../lib/table.js';
 import { writeOff } from '../lib/writeoff.js';
@@ -175,13 +176,14 @@ export function ledgerRoutes(pool, loadBook) {
     for (const i of imports) { i.check = balanceCheck(i.stated, i.skipped && i.read_net !== null ? i.read_net : i.net); delete i.stated; delete i.read_net; delete i.net; }
     const catOf = Object.fromEntries(cats.map(c => [c.name, c]));
     for (const t of transactions) { const who = t.amount < 0 && paymentKey(t.description); if (who) t.who = who; t.files = files[t.id] || 0; t.wo = writeOff(t, catOf[t.category], req.book.kind); delete t.wo_decision; }
-    res.json({ ai: aiEnabled(), aiProblem: aiProblem(), categories: cats, rules, imports, transactions, contractors });
+    res.json({ ai: aiEnabled(), aiProblem: aiProblem(), jobs: runningJobs(req.book.id), categories: cats, rules, imports, transactions, contractors });
   });
 
   // Step 1: read statement files and show what was found.
   // Step 1: read statements or any report and show what was found. A person can
   // correct which column is which (mapping) and send the same file again.
-  r.post(`${B}/preview`, upload.array('files'), async (req, res) => {
+  // Reading statements with Claude can take minutes: it runs as a background job once the files are in.
+  r.post(`${B}/preview`, upload.array('files'), asJob, async (req, res) => {
     let mapping = null;
     try { mapping = req.body?.mapping ? JSON.parse(req.body.mapping) : null; } catch { mapping = null; }
     const names = await categoryNames(req.book.id);
